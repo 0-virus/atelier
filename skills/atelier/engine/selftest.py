@@ -1,0 +1,46 @@
+"""엔진 점검: 모든 도구를 (1) 한꺼번에, (2) 잘게 끊어 칠한 결과가 비트 단위로 같은지 본다. 도구 견본도 work/tools.jpg로 남긴다.
+python -m selftest"""
+import sys, time
+from hand import *
+
+
+def chart(c):
+    A, B = srgb("#3d6f8e"), srgb("#b0603a")
+    for i, tool in enumerate(TOOL):
+        x, y = 20 + (i % 4) * 245, 24 + (i // 4) * 118
+        if tool in ("rag", "eraser", "mop", "glaze"):
+            c.stroke("flat", [(x, y + 36), (x + 200, y + 36)], 60, A, B)
+        ink = c.ground if tool in ("rag", "eraser") else B if tool == "glaze" else A
+        if tool == "area":
+            c.stroke(tool, [(x, y), (x + 100, y + 4), (x + 90, y + 74), (x + 6, y + 70)], 22, A, resist=[[(x + 30, y + 25), (x + 60, y + 25), (x + 45, y + 50)]])
+            c.stroke(tool, [(x + 70, y + 20), (x + 215, y + 10), (x + 205, y + 80), (x + 80, y + 70)], 30, B, A, wet=12, grade=1.)
+        else:
+            w = dict(pencil=2, pen=2, coal=3, round=9).get(tool, 24)
+            c.stroke(tool, [(x, y + 20), (x + 100, y + 8), (x + 210, y + 24)], w, ink)
+            c.stroke(tool, [(x, y + 58), (x + 110, y + 46), (x + 210, y + 64)], w, ink, B if tool == "aqua" else None, **(dict(wet=8, grade=1.) if tool == "aqua" else {}))
+
+
+if __name__ == "__main__":
+    t = time.time()
+    (HERE / "work").mkdir(exist_ok=True)
+    for surface in SURFACE:
+        a, b = (Canvas(1000, 620, surface, "#f2f2f2", scale=1.6) for _ in range(2))
+        chart(a)
+        a.flush()
+        for rec in a.log:                               # 영상처럼 한 획씩, 여러 번에 나누어
+            p = b.prepare(rec)
+            cut = [0, p["n"] // 3, p["n"] // 2, p["n"]]
+            for i, j in zip(cut, cut[1:]):
+                b.run(p, i, j)
+        same = all(np.array_equal(getattr(a, q), getattr(b, q)) for q in "CHM")
+        print(surface, "일치" if same else "불일치!", f"{time.time() - t:.1f}초")
+        if surface == "paper":
+            a.view("work/tools.jpg", width=1600)
+        if not same:
+            sys.exit(1)
+    for bad in ([(-300, -300), (-200, -250)], [(5, 5), (5, 5)], [(990, 300), (1400, 320)]):    # 화면 밖, 점 하나, 가장자리
+        for tool in TOOL:
+            a.stroke(tool, bad, 20, (.2, .2, .2))
+    a.flush()
+    assert np.isfinite(a.C).all()
+    print("이상 없음")

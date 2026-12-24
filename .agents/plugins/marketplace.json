@@ -1,0 +1,12 @@
+{
+  "name": "atelier-painting",
+  "interface": {"displayName": "화실 (atelier)"},
+  "plugins": [
+    {
+      "name": "atelier",
+      "source": {"source": "local", "path": "./"},
+      "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+      "category": "Creativity"
+    }
+  ]
+}
