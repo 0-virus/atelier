@@ -3,7 +3,7 @@
   "displayName": "화실 (atelier)",
   "version": "0.1.0",
   "description": "획 하나하나를 정해 그림을 그리고, 원하면 과정 영상도 만든다. Paints pictures stroke by stroke with its own brush engine (oil, watercolor, gouache, ink, pencil, charcoal, pastel) and can film the process.",
-  "author": {"name": "OWNER"},
+  "author": {"name": "zerovirus"},
   "license": "MIT",
   "keywords": ["painting", "drawing", "watercolor", "oil-painting", "sketch", "video"]
 }

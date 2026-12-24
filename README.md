@@ -10,10 +10,10 @@ An agent skill that paints stroke by stroke with its own brush engine and no ima
 
 | 쓰는 곳 | 명령 |
 |---|---|
-| 공통 (Claude Code, Codex, Gemini CLI, Cursor 등) | `npx skills add OWNER/atelier -g` |
-| Claude Code 플러그인 | `/plugin install atelier --marketplace OWNER/atelier` |
-| Codex 플러그인 | `codex plugin marketplace add OWNER/atelier`<br>`codex plugin add atelier@atelier-painting` |
-| Gemini CLI | `gemini skills install https://github.com/OWNER/atelier.git --path skills/atelier` |
+| 공통 (Claude Code, Codex, Gemini CLI, Cursor 등) | `npx skills add 0-virus/atelier -g` |
+| Claude Code 플러그인 | `/plugin install atelier --marketplace 0-virus/atelier` |
+| Codex 플러그인 | `codex plugin marketplace add 0-virus/atelier`<br>`codex plugin add atelier@atelier-painting` |
+| Gemini CLI | `gemini skills install https://github.com/0-virus/atelier.git --path skills/atelier` |
 
 그런 다음 "비 오는 골목을 수채화로 그려 줘. 과정 영상도 만들어 줘"처럼 부탁합니다.
 
