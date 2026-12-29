@@ -75,7 +75,8 @@ if __name__ == "__main__":
         k = Canvas(300, 200, "paper", g, scale=1)
         k.stroke("pencil", [(30, 150), (150, 60 + 30 * i), (270, 150)], 3, srgb("#4a4550"))
         sk.append(k)
-    p = sheet(sk, "work/sketches.jpg", height=200)
+    p = sheet(sk, "work/sketches.jpg", width=400)
+    assert 0 < share(sc, "b") < 1
     assert p.exists()
     assert n > 50 and np.isfinite(c.C).all()
     print("이상 없음")

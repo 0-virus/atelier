@@ -160,21 +160,29 @@ def knit(c, m, col, r, ang, gap=3.2, L=4.5, w=1.4, flow=.35):
             c.stroke("pencil", [a, (a + b) / 2 - n * .5, b], w, col, flow=flow * r.uniform(.6, 1.1))
 
 
-def sheet(cs, path="work/sketches.jpg", height=420, gap=24):
-    """구도 스케치 여러 장을 번호(1, 2, 3 …)를 붙여 한 장으로 모은다. 캔버스에 획을 더하지 않으므로 붓질 기록과 영상에 영향이 없다."""
+def share(sc, item):
+    """장면의 사람이나 물건이 화면 높이에서 차지하는 몫(0~1). 스케치에서 주인공이 너무 작은지 볼 때 쓴다."""
+    o = sc.outline(item)
+    P = np.vstack([np.asarray(p, float) for p in o]) if isinstance(o, list) else np.asarray(o, float)
+    P = P[np.isfinite(P).all(1)]
+    return float(np.ptp(np.clip(P[:, 1], 0, sc.h)) / sc.h) if len(P) else 0.
+
+
+def sheet(cs, path="work/sketches.jpg", width=1000, gap=28):
+    """구도 스케치 여러 장을 번호(1, 2, 3 …)를 붙여 위에서 아래로 한 장에 모은다. 폰 화면 너비에서도 한 장이 화면 가득 보인다.
+    캔버스에 획을 더하지 않으므로 붓질 기록과 영상에 영향이 없다."""
     ims = []
     for c in cs:
         c.flush()
         im = c.look()
-        ims.append(cv2.resize(im, (round(im.shape[1] * height / im.shape[0]), height), interpolation=cv2.INTER_AREA))
-    top = 64
-    W = sum(im.shape[1] for im in ims) + gap * (len(ims) + 1)
-    out = np.full((height + top + gap, W, 3), 255, np.uint8)
-    x = gap
+        ims.append(cv2.resize(im, (width, round(im.shape[0] * width / im.shape[1])), interpolation=cv2.INTER_AREA))
+    head = 70
+    out = np.full((sum(im.shape[0] + head for im in ims) + gap, width + 2 * gap, 3), 255, np.uint8)
+    y = 0
     for i, im in enumerate(ims):
-        out[top:top + height, x:x + im.shape[1]] = im
-        cv2.putText(out, str(i + 1), (x, top - 14), cv2.FONT_HERSHEY_SIMPLEX, 1.4, (40, 40, 40), 3, cv2.LINE_AA)
-        x += im.shape[1] + gap
+        cv2.putText(out, str(i + 1), (gap, y + head - 14), cv2.FONT_HERSHEY_SIMPLEX, 1.6, (40, 40, 40), 4, cv2.LINE_AA)
+        out[y + head:y + head + im.shape[0], gap:gap + width] = im
+        y += head + im.shape[0]
     p = HERE / path
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_bytes(cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes())
