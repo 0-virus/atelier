@@ -1,7 +1,9 @@
 """엔진 점검: 모든 도구를 (1) 한꺼번에, (2) 잘게 끊어 칠한 결과가 비트 단위로 같은지 본다. 도구 견본도 work/tools.jpg로 남긴다.
+뼈대, 입체, 카메라도 점검하고(rigtest), 안내선을 실제 캔버스에 그어 채색 전 검사 견본을 work/check.jpg로 남긴다.
 python -m selftest"""
 import sys, time
 from hand import *
+import rigtest
 
 
 def chart(c):
@@ -43,4 +45,18 @@ if __name__ == "__main__":
             a.stroke(tool, bad, 20, (.2, .2, .2))
     a.flush()
     assert np.isfinite(a.C).all()
+    if not rigtest.run():
+        sys.exit(1)
+    c = Canvas(1000, 700, "paper", "#f2efe8", scale=1.2)    # 안내선을 획으로 긋고, 그 캔버스로 채색 전 검사를 한다
+    sc = Scene(c, eye=(-60, 135, 520), look=(0, 80, 0), lens=40)
+    sc.add(table((20, 0, -10), (100, 60), 74))
+    sc.add(chair((-58, 0, -10), seat=45, turn=90))
+    sc.add(bowl((30, 74, -10), d=18, h=8))
+    a = sc.figure("a", height=165, at=(-58, -10), facing=90).pose("sit").ground(45, on="seat")
+    a.reach("l_arm", (-8, 77, -20), end="palm").look(sc["bowl"].at + [0, 8, 0])
+    b = sc.figure("b", height=176, at=(94, 20), facing=-115).pose("stand").ground()
+    b.reach("r_arm", (62, 96, 2), end="palm").look(a.points()["eyes"])
+    n = sc.trace(c, width=1.2, color=srgb("#5a5550"), flow=.25, r=np.random.default_rng(2))
+    sc.check(c, "work/check.jpg")
+    assert n > 50 and np.isfinite(c.C).all()
     print("이상 없음")
