@@ -96,125 +96,65 @@ def fill(c, mask, col, r, tool="gouache", width=None, ang=None, inset=.3, gap=.4
     hatch(c, m, ang_of(mask) if ang is None else ang, width * gap, width, r, col, tool, **kw)
 
 
-def paint_person(c, sc, nm, pal, r, lab=None, names=None, light=(.5, -.87), warm="#ffe2b0", cool="#b9b0d8", ink=None):
-    """사람 하나를 부위별로 칠한다. pal: coat pants boots skin hair scarf glove hat(색 '#rrggbb'). 가려진 자리는 칠하지 않는다.
-    붓결은 뼈 방향, 그늘과 빛은 이어진 덩어리(얼굴, 머리카락, 몸판, 팔, 다리, 손) 전체의 가장자리를 따라 넣고,
-    얼굴 선(feature)과 옷 선(fold), 한 덩어리 바깥선으로 마무리한다."""
-    S = srgb
-    if lab is None:
-        lab, names = sc.zmap(1)
-    f = sc[nm]
-    xy = lambda k: np.array(sc.xy(f, k))
-    BONE = dict(thigh=("hip", "knee"), shin=("knee", "ankle"), upper_arm=("shoulder", "elbow"), sleeve_up=("shoulder", "elbow"),
-                forearm=("elbow", "wrist"), sleeve_lo=("elbow", "wrist"), foot=("heel", "toe"), hand=("wrist", "fingertip"), mitten=("wrist", "fingertip"))
-    gl = (f.cloth or {}).get("gloves")
-    groups, order = {}, [(i, pn) for i, (n, pn) in enumerate(names) if n == nm]
-    for i, pn in order:
-        m = lab == i + 1
-        sd = pn[:2] if pn[:2] in ("l_", "r_") else ""
-        kind = pn[2:] if sd else pn
-        if kind.startswith("finger") or kind in ("hand", "mitten"):
-            col, g = (pal["glove"] if gl else pal["skin"]), sd + "hand"
-        elif kind.startswith("scarf"):
-            col, g = pal["scarf"], "scarf"
-        elif kind.startswith("hat"):
-            col, g = pal["hat"], "hat"
-        elif kind.startswith("hair"):
-            col, g = pal["hair"], "hair"
-        elif kind in ("head", "jaw", "nose", "ear", "neck"):
-            col, g = pal["skin"], "face"
-        elif kind in ("coat", "skirt", "chest", "belly", "pelvis", "delt"):
-            col, g = pal["coat"], "torso"
-        elif kind in ("sleeve_up", "sleeve_lo", "upper_arm", "forearm"):
-            col, g = pal["coat"], sd + "arm"
-        elif kind in ("thigh", "shin"):
-            col, g = pal["pants"], sd + "leg"
-        else:
-            col, g = pal["boots"], pn
-        ang = None
-        k2 = kind.rstrip("0123456789")
-        if k2 in BONE:
-            a, b = BONE[k2]
-            d = xy(f"{sd}{b}") - xy(f"{sd}{a}")
-            ang = math.atan2(d[1], d[0])
-        gm, _, ga = groups.get(g, (np.zeros_like(m), col, ang))
-        groups[g] = (gm | m, col, ga if ga is not None else ang)
-    for g, (m, col, ang) in groups.items():            # 덩어리마다 바탕 한 번(이음매 없이), 그늘(덧칠), 빛
-        if not m.any():
-            continue
-        col = S(col)
-        if g in ("torso", "scarf", "hat") or g.endswith("arm") or g.endswith("leg"):
-            a0 = math.pi / 2 if g in ("torso",) else ang
-            fill(c, m, col, r, ang=a0, streak=.15)
-        elif g == "hair":
-            fill(c, m, col, r, ang=math.pi / 2 + .25, width=max(1.4, math.sqrt(m.sum()) * .08))
-        else:
-            fill(c, m, col, r, ang=ang, width=max(1.2, math.sqrt(m.sum()) * .12), inset=.15)
-        k = max(1.5, (.16 if g == "torso" else .28) * math.sqrt(m.sum()))
-        sw = max(1.6, k * .5)
-        fill(c, band(m, (-light[0], -light[1]), k), S(cool), r, "glaze", width=sw, ang=ang, inset=.25, gap=.7, flow=.28, streak=0)
-        fill(c, band(m, (-light[0], -light[1]), k * .4), S(cool), r, "glaze", width=sw * .7, ang=ang, inset=.25, gap=.8, flow=.22, streak=0)
-        fill(c, band(m, light, k * .4), blend(col, S(warm), .3), r, width=sw * .7, ang=ang, inset=.35, flow=.4, streak=0)
-    if "hair" in groups:                                # 머리결: 정수리에서 흘러내리는 가는 선
-        hm = groups["hair"][0]
-        ys, xs = np.nonzero(hm)
-        if len(xs) > 20:
-            top = xy("crown")
-            hc = S(pal["hair"])
-            for _ in range(int(min(30, len(xs) / 25))):
-                j = r.integers(len(xs))
-                p1 = np.array([xs[j], ys[j]], float)
-                d = p1 - top
-                d /= np.linalg.norm(d) + 1e-6
-                for q in clip([p1 - d * 4, p1 + d * 4], hm):
-                    c.stroke("pencil", q, .7, blend(hc, S(warm if r.random() < .5 else "#20182a"), .3), flow=.5)
-    # 얼굴 선
-    fc = {"brow": blend(S(pal["hair"]), S("#000000"), .2), "eye": S("#2b2222"), "nose": blend(S(pal["skin"]), S("#5a2e22"), .45),
-          "nostrils": blend(S(pal["skin"]), S("#5a2e22"), .55), "lips": S("#bf5f5b"), "lip_lo": blend(S(pal["skin"]), S("#a2524c"), .5),
-          "ear": blend(S(pal["skin"]), S("#5a2e22"), .4)}
-    vis = lab > 0
-    keep_face = groups.get("face", (np.zeros_like(vis),))[0]
-    for L in sc.lines(kinds=("feature",), names=[nm]):
-        key = next((k for k in fc if k in L["part"]), None)
-        if key is None:
-            continue
-        for q in clip(L["pts"], keep_face, step=.4):
-            if len(q) > 1:
-                w = .75 if key in ("eye",) else .6
-                c.stroke("pen" if key in ("eye", "brow") else "pencil", q, w if key != "brow" else .9, fc[key], flow=.9 if key == "eye" else .6)
-    if f.eyes == "open":
-        for s_ in "lr":
-            p = xy(f"{s_}_pupil")
-            ix, iy = int(round(p[0])), int(round(p[1]))
-            if 0 <= iy < keep_face.shape[0] and 0 <= ix < keep_face.shape[1] and keep_face[iy, ix]:
-                c.stroke("pen", [p - [.2, 0], p + [.2, 0]], 1.3, S("#241c1c"))
-    cc, R, semi = f._head()
-    for s_ in "lr":                                     # 볼의 홍조
-        P = f.points()[f"{s_}_cheek"]
-        if sc.cam.facing(P, P - cc):
-            q = xy(f"{s_}_cheek")
-            c.stroke("glaze", [q - [1, 0], q + [1, 0]], sc.size(f, f"{s_}_cheek", 2.6), S("#f1a59b"), flow=.4)
-    # 옷 선
-    inkc = blend(S(pal["coat"]), S("#231c33"), .55) if ink is None else S(ink)
-    torso = groups.get("torso", (np.zeros_like(vis),))[0]
-    for g in groups:
-        if g.endswith("arm"):
-            torso = torso | groups[g][0]
-    for L in sc.lines(kinds=("fold",), names=[nm]):
-        if L["part"].startswith("button"):
-            p = L["pts"].mean(0)
-            ix, iy = int(round(p[0])), int(round(p[1]))
-            if 0 <= iy < torso.shape[0] and 0 <= ix < torso.shape[1] and torso[iy, ix]:
-                c.stroke("pen", [p - [.3, 0], p + [.3, 0]], max(1.2, sc.size(f, "chest", 1.4)), blend(inkc, S("#000000"), .2))
-            continue
-        for q in clip(L["pts"], torso, step=.5):
-            if len(q) > 1:
-                c.stroke("pen", q, .7, blend(inkc, S(pal["coat"]), .35), flow=.3)
-    for q in sc.contour(nm, visible=True, res=2.5):     # 한 덩어리 바깥선
-        c.stroke("pencil", q[np.linspace(0, len(q) - 1, min(len(q), 90)).round().astype(int)], 1.0, inkc, flow=.55)
-    for part in ("hair", "scarf", "hat"):
-        if part in groups:
-            ps = [pn for i, pn in order if pn.startswith(part)]
-            for q in sc.contour(nm, parts=ps, visible=True, res=2.5)[:2]:
-                c.stroke("pencil", q[np.linspace(0, len(q) - 1, min(len(q), 50)).round().astype(int)], .7, blend(S(pal[part]), S("#231c33"), .5), flow=.4)
-    return groups
+def cr(pts, n=8, closed=True):
+    """점들을 지나는 매끈한 곡선(Catmull-Rom). 모양은 뼈대의 점에서 몇 cm 떨어진 점들로 직접 고른다."""
+    p = np.asarray(pts, float)
+    q = np.vstack([p[-1:], p, p[:2]]) if closed else np.vstack([p[:1], p, p[-1:]])
+    out = []
+    for i in range(1, len(q) - 2):
+        p0, p1, p2, p3 = q[i - 1], q[i], q[i + 1], q[i + 2]
+        for t in np.linspace(0, 1, n, endpoint=False):
+            out.append(.5 * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t + (-p0 + 3 * p1 - 3 * p2 + p3) * t ** 3))
+    if not closed:
+        out.append(p[-1])
+    return np.array(out)
+
+
+def tube(pts, half, n=8):
+    """가운데 선(팔, 다리, 소매)과 점마다의 반폭 -> 끝이 둥근 닫힌 윤곽"""
+    C = cr(pts, n, closed=False)
+    W = np.interp(np.linspace(0, 1, len(C)), np.linspace(0, 1, len(half)), half)
+    d = np.gradient(C, axis=0)
+    d /= np.linalg.norm(d, axis=1)[:, None] + 1e-9
+    nr = np.c_[-d[:, 1], d[:, 0]]
+    A, B = C + nr * W[:, None], C - nr * W[:, None]
+    a = np.linspace(0, np.pi, 9)[1:-1]
+    end = np.array([C[-1] + (nr[-1] * math.cos(t) + d[-1] * math.sin(t)) * W[-1] for t in a])
+    st = np.array([C[0] + (-nr[0] * math.cos(t) - d[0] * math.sin(t)) * W[0] for t in a])
+    return np.vstack([A, end, B[::-1], st])
+
+
+def blob(c, pts, n=8):
+    """고른 점들을 매끈하게 이은 면의 마스크"""
+    return poly(c, cr(pts, n))
+
+
+def base(c, m, col, r, ang=None, w=None, tool="gouache", **kw):
+    """면의 바탕색. 물감이 마르지 않고(run=0) 붓결이 줄무늬로 남지 않게(streak 낮게)."""
+    kw.setdefault("run", 0)
+    kw.setdefault("streak", .1)
+    fill(c, m, col, r, tool, width=w, ang=ang, gap=.36, **kw)
+
+
+def tone(c, m, col, r, d, k, ang=None, w=None, flow=.32, steps=3, tool="glaze", **kw):
+    """d 쪽 가장자리에서 안쪽으로 옅어지는 그늘(glaze) 또는 빛(tool="gouache"). 형태를 따라 돈다."""
+    for i in range(steps):
+        b = band(m, d, k * (i + 1) / steps)
+        if b.sum() > 6:
+            fill(c, b, col, r, tool, width=w, ang=ang, gap=.45, inset=0, flow=flow * (1 - .25 * i), run=0, **kw)
+
+
+def line(c, pts, w, col, r, tool="pencil", amp=.004, closed=False, press="line", **kw):
+    """고른 점들을 지나는 선 하나. 바깥선은 그늘 쪽에만, 주름과 생김새는 짧게."""
+    p = cr(pts, 8, closed) if len(pts) > 2 else np.asarray(pts, float)
+    c.stroke(tool, wob(p, amp, r, 2) if amp else p, w, col, press=press, **kw)
+
+
+def knit(c, m, col, r, ang, gap=3.2, L=4.5, w=1.4, flow=.35):
+    """뜨개 결: 짧은 V자 획을 결 방향으로 흩어 놓는다"""
+    d = np.array([math.cos(ang), math.sin(ang)])
+    n = np.array([-d[1], d[0]])
+    for p in spots(m, gap, r):
+        a, b = p - d * L * .5 + n * .7, p + d * L * .5
+        if at(m, *np.round(b).astype(int)):
+            c.stroke("pencil", [a, (a + b) / 2 - n * .5, b], w, col, flow=flow * r.uniform(.6, 1.1))

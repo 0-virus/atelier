@@ -58,9 +58,17 @@ if __name__ == "__main__":
     b.reach("r_arm", (62, 96, 2), end="palm").look(a.points()["eyes"])
     n = sc.trace(c, width=1.2, color=srgb("#5a5550"), flow=.25, r=np.random.default_rng(2))
     sc.check(c, "work/check.jpg")
-    b.style(hair="bob", eyes="open").wear(hem=1.1, scarf=True, gloves="mitten", hat="beanie")      # 사람 하나를 부위별로 칠해 본다
-    paint_person(c, sc, "b", dict(coat="#c88a9b", pants="#403a52", boots="#9a7458", skin="#ecc0a0", hair="#6b4a3a", scarf="#a8d8c4",
-                                  glove="#f4f0ea", hat="#f4f0ea"), np.random.default_rng(3))
+    r = np.random.default_rng(3)                                  # 뼈대의 점 위에 직접 고른 모양으로 칠해 본다
+    o = lambda k, x, y: np.array(sc.xy("b", k)) + np.array([x, y]) * sc.size("b", "chest", 1.)
+    coat = blob(c, [o("neck", -6, -1), o("chest", -13, -6), o("waist", -11, 0), o("pelvis", -13, 30), o("pelvis", 13, 30),
+                    o("waist", 11, 0), o("chest", 13, -6), o("neck", 6, -1)])
+    base(c, coat, srgb("#c88a9b"), r)
+    tone(c, coat, srgb("#7d5a78"), r, (1, .5), 12)
+    arm = poly(c, tube([o("r_shoulder", 0, 2), o("r_elbow", 0, 0), o("r_wrist", 0, 0)], [12, 10, 8]))
+    base(c, arm, srgb("#c88a9b"), r)
+    line(c, [o("r_elbow", -4, 0), o("r_elbow", 0, 2), o("r_elbow", 4, 0)], 1.2, srgb("#7d5a78"), r)
+    knit(c, coat, srgb("#a8708a"), r, math.pi / 2, gap=6, L=5, w=1)
+    assert len(cr([(0, 0), (10, 0), (10, 10)], 4)) == 12 and coat.sum() > 2000 and arm.sum() > 300
     c.view("work/person.jpg")
     assert n > 50 and np.isfinite(c.C).all()
     print("이상 없음")
