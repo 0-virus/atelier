@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 
 __all__ = ["Camera", "Figure", "Box", "Cylinder", "Lathe", "Group", "Scene",
-           "bowl", "cup", "bottle", "table", "chair", "POSES", "LIMITS"]
+           "bowl", "cup", "bottle", "table", "chair", "umbrella", "clip", "POSES", "LIMITS"]
 
 
 # ───────────────────────── 회전 ─────────────────────────
@@ -165,8 +165,8 @@ def _hull(p):
 class _Part:
     """볼록한 덩어리 하나. pts: 겉면의 점들(cm)"""
 
-    def __init__(s, name, pts, item):
-        s.name, s.pts, s.item = name, np.asarray(pts, float), item
+    def __init__(s, name, pts, item, kind="body", covers=()):
+        s.name, s.pts, s.item, s.kind, s.covers = name, np.asarray(pts, float), item, kind, tuple(covers)
 
     def outline(s, cam):
         return _hull(cam.project(s.pts))
@@ -215,7 +215,7 @@ class Figure:
     def __init__(s, height=170, heads=7.5, build=1., shoulders=1., hips=1., at=(0, 0), facing=0, name="figure"):
         s.name, s.height, s.heads, s.build, s.shoulders, s.hips = name, float(height), float(heads), float(build), float(shoulders), float(hips)
         s.facing = float(facing)
-        s.A, s.notes = {}, {}
+        s.A, s.notes, s.cloth = {}, {}, None
         g = 1 / (.13 * s.heads)                         # 머리 배율(7.69등신이 1)
         b = (1 - .115 * g) / .885                       # 몸 배율: 정수리가 정확히 height에 오게 한다
         s.b, s.g = s.height * b, s.height * g           # 몸, 머리의 단위 길이(cm)
@@ -364,7 +364,10 @@ class Figure:
         return out
 
     def parts(s):
-        """볼록한 덩어리들. 인형(마네킹)의 겉모습이다."""
+        """볼록한 덩어리들. 인형(마네킹)의 겉모습이고, 옷을 입혔으면 옷도 들어 있다(kind="cloth")."""
+        return s._body() + s._cloth()
+
+    def _body(s):
         J, B, u = s.joints(), s.b, s.build
         P = lambda j: J[j][0]
         pts = s.points()
@@ -426,13 +429,51 @@ class Figure:
             out.append(("ear_" + ("l" if sgn > 0 else "r"), *on(np.c_[sx * k * math.sin(ang), sy * y, sz * k * math.cos(ang)]), "face"))
         return out
 
+    def wear(s, hem=1.4, bulk=1.15, sleeves=1.):
+        """옷(외투, 웃옷)을 입힌다. 옷은 몸을 덮는 덩어리이고, 몸의 그 부분은 옷 밑으로 가려진다.
+        hem: 밑단의 자리(0 엉덩이, 1 무릎, 2 발목. 짧은 웃옷 .1, 반코트 .6, 무릎 코트 1.1, 긴 코트 1.6),
+        bulk: 옷의 부피(몸 굵기의 배율), sleeves: 소매 길이(1이면 손목까지, 0이면 소매 없음). wear(None)이면 벗긴다."""
+        s.cloth = None if hem is None else dict(hem=float(hem), bulk=float(bulk), sleeves=float(sleeves))
+        return s
+
+    def _cloth(s):
+        if not s.cloth:
+            return []
+        J, B, u = s.joints(), s.b, s.build
+        hem, k, sl = s.cloth["hem"], s.cloth["bulk"], s.cloth["sleeves"]
+        P = lambda j: J[j][0]
+        body = {p.name: p for p in s._body()}
+        shell = lambda name: body[name].pts.mean(0) + (body[name].pts - body[name].pts.mean(0)) * k
+        out = [_Part("coat", np.vstack([shell(n) for n in ("chest", "belly", "pelvis", "l_delt", "r_delt")]), s, "cloth",
+                     ("chest", "belly", "pelvis", "l_delt", "r_delt"))]
+        if hem > .05:
+            sph, cov = [], ["pelvis"]
+            for side in "lr":
+                q = lambda j: P(f"{side}_{j}")
+                for t in np.linspace(0, min(hem, 1), 6):
+                    sph.append((q("hip") * (1 - t) + q("knee") * t, (.052 - .018 * t) * B * u * k + .02 * B * t))
+                cov.append(f"{side}_thigh")
+                if hem > 1:
+                    for t in np.linspace(0, min(hem - 1, 1), 5):
+                        sph.append((q("knee") * (1 - t) + q("ankle") * t, (.034 - .012 * t) * B * u * k + .02 * B * (1 + t)))
+                    cov.append(f"{side}_shin")
+            out.append(_Part("skirt", np.vstack([_blob(sph), shell("pelvis")]), s, "cloth", cov))
+        if sl > 0:
+            for side in "lr":
+                q = lambda j: P(f"{side}_{j}")
+                out.append(_Part(f"{side}_sleeve_up", _blob([(q("shoulder"), .034 * B * u * k), (q("elbow"), .026 * B * u * k)]), s, "cloth",
+                                 (f"{side}_upper_arm", f"{side}_delt")))
+                end = q("elbow") * (1 - min(sl, 1)) + q("wrist") * min(sl, 1)
+                out.append(_Part(f"{side}_sleeve_lo", _blob([(q("elbow"), .027 * B * u * k), (end, .022 * B * u * k)]), s, "cloth", (f"{side}_forearm",)))
+        return out
+
     def ground(s, y=0., on="feet"):
         """가장 낮은 곳이 높이 y에 닿게 몸 전체를 올리거나 내린다.
         on: feet(발바닥), seat(엉덩이와 허벅지 아래: 앉은 자세), knees(무릎: 무릎 꿇기), 또는 부위 이름 목록"""
         names = dict(feet=("l_foot", "r_foot"), seat=("l_thigh", "r_thigh", "pelvis"), knees=("l_shin", "r_shin")).get(on, on)
         if isinstance(names, str):
             names = (names,)
-        low = min(p.pts[:, 1].min() for p in s.parts() if p.name in names)
+        low = min(p.pts[:, 1].min() for p in s._body() if p.name in names)
         s.root[1] += y - low
         s._cache = None
         return s
@@ -533,13 +574,14 @@ class Figure:
 
     def state(s):
         return dict(type="Figure", args=dict(height=s.height, heads=s.heads, build=s.build, shoulders=s.shoulders, hips=s.hips, facing=s.facing, name=s.name),
-                    root=s.root.tolist(), angles={k: list(v) for k, v in s.A.items()})
+                    root=s.root.tolist(), angles={k: list(v) for k, v in s.A.items()}, cloth=s.cloth)
 
     @staticmethod
     def restore(d):
         f = Figure(**d["args"])
         f.root = np.array(d["root"], float)
         f.set(**{k: tuple(v) for k, v in d["angles"].items()})
+        f.cloth = d.get("cloth")
         return f
 
 
@@ -585,20 +627,29 @@ class Box:
 
 
 class Lathe:
-    """회전체: 그릇, 컵, 병, 꽃병, 원기둥. profile=[(반지름, 높이), ...]를 밑에서 위로 적는다(at에서 잰 cm).
-    open=True면 윗면이 뚫려 있다(그릇, 컵). 축은 세로다."""
+    """회전체: 그릇, 컵, 병, 꽃병, 원기둥, 우산. profile=[(반지름, 높이), ...]를 밑에서 위로 적는다(at에서 축을 따라 잰 cm).
+    open=True면 윗면이 뚫려 있다(그릇, 컵). 축은 세로이고, tilt만큼 toward 쪽으로 기울일 수 있다(0 앞, 90 오른쪽 +x)."""
 
-    def __init__(s, at=(0, 0, 0), profile=((10, 0), (10, 20)), open=False, name="lathe", seg=48):
+    def __init__(s, at=(0, 0, 0), profile=((10, 0), (10, 20)), open=False, name="lathe", seg=48, tilt=0, toward=0):
         s.at, s.open, s.name, s.seg = np.array(at, float), bool(open), name, int(seg)
+        s.tilt, s.toward = float(tilt), float(toward)
+        t = math.radians(s.toward)
+        s.R = _rot([math.cos(t), 0, -math.sin(t)], s.tilt)          # 세로축(y)을 toward 쪽으로 tilt만큼
         p = np.asarray(profile, float)
         s.profile = p
         L = np.r_[0, np.cumsum(np.hypot(*np.diff(p, axis=0).T))]       # 고르게 다시 나눈다
         t = np.linspace(0, L[-1], max(int(L[-1] / max(L[-1] / 40, .5)), 8))
         s.rr, s.yy = np.interp(t, L, p[:, 0]), np.interp(t, L, p[:, 1])
 
+    def world(s, local):
+        return s.at + np.asarray(local, float) @ s.R.T
+
+    def axis(s):
+        return s.R[:, 1]
+
     def ring(s, r, y, n=None):
         a = np.linspace(0, 2 * math.pi, n or s.seg, endpoint=False)
-        return s.at + np.c_[r * np.cos(a), np.full_like(a, y), r * np.sin(a)]
+        return s.world(np.c_[r * np.cos(a), np.full_like(a, y), r * np.sin(a)])
 
     def parts(s):
         out = []
@@ -613,7 +664,8 @@ class Lathe:
 
     def curves(s, cam):
         out = []
-        D = s.at - cam.eye
+        D = s.R.T @ (s.at - cam.eye)                    # 축을 세운 자리에서 본 눈
+        eye_y = -D[1]
         rho, phi = math.hypot(D[0], D[2]), math.atan2(D[2], D[0])
         sl = s._slope()
         left, right = [], []
@@ -624,7 +676,7 @@ class Lathe:
                 continue
             dth = math.acos(K / rho)
             for lst, th in ((left, phi + dth), (right, phi - dth)):
-                lst.append(s.at + np.array([r * math.cos(th), y, r * math.sin(th)]))
+                lst.append(s.world([r * math.cos(th), y, r * math.sin(th)]))
         for nm, lst in (("l", left), ("r", right)):
             run = []
             for p in lst + [None]:
@@ -640,10 +692,10 @@ class Lathe:
             r, y = s.rr[i], s.yy[i]
             if r < 1e-6:
                 continue
-            P = s.at + np.c_[r * np.cos(a), np.full_like(a, y), r * np.sin(a)]
-            N = np.c_[np.cos(a), np.full_like(a, -sl[i]), np.sin(a)]
+            P = s.world(np.c_[r * np.cos(a), np.full_like(a, y), r * np.sin(a)])
+            N = np.c_[np.cos(a), np.full_like(a, -sl[i]), np.sin(a)] @ s.R.T
             vis = cam.facing(P, N)
-            if (i == len(s.rr) - 1 and cam.eye[1] > s.at[1] + y) or (i == 0 and cam.eye[1] < s.at[1] + y):
+            if (i == len(s.rr) - 1 and eye_y > y) or (i == 0 and eye_y < y):
                 vis = np.ones_like(vis)                 # 위에서 내려다본 입구(뚜껑), 밑에서 올려다본 밑면은 고리 전체가 보인다
             out.append((f"{s.name}_ring{i}", P, vis, "edge"))
         return out
@@ -651,22 +703,37 @@ class Lathe:
     def inside(s, p):
         if s.open:
             return 0.                                   # 그릇 안에 손을 넣는 것은 괜찮다
-        q = np.asarray(p, float) - s.at
+        q = s.R.T @ (np.asarray(p, float) - s.at)
         if q[1] < s.yy[0] or q[1] > s.yy[-1]:
             return 0.
         r = float(np.interp(q[1], s.yy, s.rr))
         return min(r - math.hypot(q[0], q[2]), q[1] - s.yy[0], s.yy[-1] - q[1])
 
     def top(s):
-        return float(s.at[1] + s.yy.max())
+        return float(max(s.world([0, y, 0])[1] for y in s.yy))
 
     def state(s):
-        return dict(type="Lathe", args=dict(at=s.at.tolist(), profile=s.profile.tolist(), open=s.open, name=s.name))
+        return dict(type="Lathe", args=dict(at=s.at.tolist(), profile=s.profile.tolist(), open=s.open, name=s.name, tilt=s.tilt, toward=s.toward))
 
 
-def Cylinder(at=(0, 0, 0), r=10, h=20, open=False, name="cylinder"):
-    """원기둥. at: 밑면의 가운데"""
-    return Lathe(at, [(r, 0), (r, h)], open, name)
+def Cylinder(at=(0, 0, 0), r=10, h=20, open=False, name="cylinder", tilt=0, toward=0):
+    """원기둥. at: 밑면의 가운데. tilt, toward: 축을 기울인다(막대, 눕힌 병)"""
+    return Lathe(at, [(r, 0), (r, h)], open, name, tilt=tilt, toward=toward)
+
+
+def umbrella(grip=(0, 100, 0), d=95, shaft=82, tilt=0, toward=0, name="umbrella"):
+    """우산. grip: 손잡이를 쥔 자리(cm), d: 펼친 지름, shaft: 손잡이에서 꼭지까지. tilt, toward: 기울기.
+    대는 늘 덮개의 한가운데를 지난다. 얼굴을 가리지 않게 하려면 대를 옮기지 말고 우산 전체를 기울인다."""
+    R = d / 2
+    hc = .3 * R
+    t = math.radians(toward)
+    ax = _rot([math.cos(t), 0, -math.sin(t)], tilt)[:, 1]
+    g = np.asarray(grip, float)
+    rim = g + ax * (shaft - hc - 2)
+    prof = [(R, 0)] + [(R * x, hc * (1 - x ** 2) ** .8) for x in np.linspace(.9, .03, 8)]
+    canopy = Lathe(rim, prof, True, f"{name}_canopy", tilt=tilt, toward=toward)
+    stick = Lathe(g, [(.7, 0), (.7, shaft)], False, f"{name}_shaft", tilt=tilt, toward=toward)
+    return Group([canopy, stick], name, "umbrella", dict(grip=g.tolist(), d=d, shaft=shaft, tilt=tilt, toward=toward, name=name))
 
 
 def bowl(at=(0, 0, 0), d=16, h=7, foot=.45, name="bowl"):
@@ -737,6 +804,7 @@ def chair(at=(0, 0, 0), seat=45, size=44, back=42, leg=4, turn=0, name="chair"):
 
 _MAKERS = dict(Figure=Figure.restore, Box=lambda d: Box(**d["args"]), Lathe=lambda d: Lathe(**d["args"]),
                table=lambda d: table(**d["args"]), chair=lambda d: chair(**d["args"]),
+               umbrella=lambda d: umbrella(**d["args"]),
                group=lambda d: Group([_MAKERS[x["type"]](x) for x in d["items"]], d["args"]["name"]))
 
 
@@ -754,6 +822,72 @@ def _split(P, vis):
         seg = P[max(i - 1, 0):j + 1] if i > 0 else P[i:j + 1]
         if len(seg) > 1:
             out.append((seg, bool(vis[i])))
+        i = j + 1
+    return out
+
+
+_SEG = {1: ((3, 2),), 2: ((2, 1),), 3: ((3, 1),), 4: ((0, 1),), 5: ((3, 0), (2, 1)), 6: ((0, 2),), 7: ((3, 0),), 8: ((3, 0),),
+        9: ((0, 2),), 10: ((0, 1), (3, 2)), 11: ((0, 1),), 12: ((3, 1),), 13: ((2, 1),), 14: ((3, 2),)}
+
+
+def _trace(mask):
+    """bool 마스크의 경계를 이은 폴리라인들(마칭 스퀘어). 좌표는 (x, y) 화소"""
+    f = np.pad(np.asarray(mask, bool), 1).astype(np.uint8)
+    case = f[:-1, :-1] * 8 + f[:-1, 1:] * 4 + f[1:, 1:] * 2 + f[1:, :-1]
+    mid = lambda i, j, e: ((j + .5, i), (j + 1, i + .5), (j + .5, i + 1), (j, i + .5))[e]   # 위, 오른쪽, 아래, 왼쪽
+    nxt = {}
+    for i, j in zip(*np.nonzero((case > 0) & (case < 15))):
+        for a, b in _SEG[int(case[i, j])]:
+            p, q = mid(i, j, a), mid(i, j, b)
+            nxt.setdefault(p, []).append(q)
+            nxt.setdefault(q, []).append(p)
+    seen, out = set(), []
+    for start in list(nxt):
+        if start in seen:
+            continue
+        line, cur, prev = [start], start, None
+        seen.add(start)
+        while True:
+            cand = [q for q in nxt[cur] if q != prev and q not in seen]
+            if not cand:
+                break
+            prev, cur = cur, cand[0]
+            seen.add(cur)
+            line.append(cur)
+        if len(line) > 3:
+            p = np.array(line) - 1                      # 덧댄 한 칸을 뺀다
+            if np.hypot(*(p[0] - p[-1])) < 1.5:
+                p = np.vstack([p, p[:1]])
+            k = np.ones(5) / 5                          # 계단을 고른다
+            sm = np.c_[np.convolve(np.pad(p[:, 0], 2, "edge"), k, "valid"), np.convolve(np.pad(p[:, 1], 2, "edge"), k, "valid")]
+            out.append(sm[::2] if len(sm) > 8 else sm)
+    out.sort(key=lambda q: -len(q))
+    return out
+
+
+def clip(pts, mask, res=1., step=1.):
+    """획의 점들을 마스크 안에 든 구간으로 자른다. 돌려준 구간마다 c.stroke를 따로 부른다.
+    mask: (h*res, w*res) bool(Scene.visible, Scene.mask 또는 hand.poly). 예: for q in clip(pts, sc.visible("ledge")): c.stroke(...)"""
+    p = np.asarray(pts, float)
+    seg = np.hypot(*np.diff(p, axis=0).T)
+    L = np.r_[0, np.cumsum(seg)]
+    t = np.linspace(0, L[-1], max(int(L[-1] / step), 1) + 1)
+    q = np.c_[np.interp(t, L, p[:, 0]), np.interp(t, L, p[:, 1])]
+    h, w = mask.shape
+    x, y = np.round(q[:, 0] * res).astype(int), np.round(q[:, 1] * res).astype(int)
+    ok = (x >= 0) & (y >= 0) & (x < w) & (y < h)
+    ok[ok] = mask[y[ok], x[ok]]
+    out, i = [], 0
+    while i < len(q):
+        if not ok[i]:
+            i += 1
+            continue
+        j = i
+        while j + 1 < len(q) and ok[j + 1]:
+            j += 1
+        if j > i:
+            run = q[i:j + 1]
+            out.append(run[np.unique(np.r_[np.linspace(0, len(run) - 1, min(len(run), 40)).round().astype(int)])])
         i = j + 1
     return out
 
@@ -810,17 +944,23 @@ class Scene:
         out = [p.outline(s.cam) for p in ps]
         return out[0] if part is not None and len(out) == 1 else out
 
-    def lines(s, kinds=("axis", "outline", "face", "hand", "edge"), names=None, hidden=False):
-        """안내선 목록. 각 항목: dict(pts=캔버스 좌표 (N,2), item, part, kind, hidden, depth). 먼 것부터"""
+    def lines(s, kinds=("axis", "outline", "cloth", "face", "hand", "edge"), names=None, hidden=False):
+        """안내선 목록. 각 항목: dict(pts=캔버스 좌표 (N,2), item, part, kind, hidden, depth). 먼 것부터.
+        kind: axis 뼈대, outline 몸의 덩어리, cloth 옷, face 얼굴 기준선, hand 손가락, edge 물건의 모서리, contour 한 덩어리 바깥선"""
         out = []
         for it in s.items.values():
             if names is not None and it.name not in names:
                 continue
-            if "outline" in kinds:
-                for p in it.parts():
+            if "contour" in kinds:
+                dz = float(np.mean([p.depth(s.cam) for p in it.parts()]))
+                for q in s.contour(it.name):
+                    out.append(dict(pts=q, item=it.name, part="contour", kind="contour", hidden=False, depth=dz))
+            for p in it.parts():
+                kind = "cloth" if p.kind == "cloth" else "outline"
+                if kind in kinds:
                     o = p.outline(s.cam)
                     if len(o) > 2:
-                        out.append(dict(pts=np.vstack([o, o[:1]]), item=it.name, part=p.name, kind="outline", hidden=False, depth=p.depth(s.cam)))
+                        out.append(dict(pts=np.vstack([o, o[:1]]), item=it.name, part=p.name, kind=kind, hidden=False, depth=p.depth(s.cam)))
             cv = it.curves() if isinstance(it, Figure) else it.curves(s.cam)
             for nm, P, vis, kind in cv:
                 if kind not in kinds:
@@ -871,6 +1011,49 @@ class Scene:
                     d.polygon([tuple(q) for q in o * res], fill=255)
         return np.asarray(im) > 0
 
+    def order(s):
+        """물건과 사람의 이름을 먼 것부터. 이 순서로 칠하면 가까운 것이 먼 것을 덮는다"""
+        return sorted(s.items, key=lambda k: -float(np.mean([p.depth(s.cam) for p in s.items[k].parts()])))
+
+    def zmap(s, res=1.):
+        """화소마다 가장 앞에 보이는 덩어리. (라벨 배열 (h*res, w*res), [(물건 이름, 부위 이름), ...]). 라벨 0은 빈 곳이다.
+        덩어리마다 깊이 하나로 겹침을 가리므로 서로 파고든 덩어리에서는 어림이다. 옷은 그 밑의 몸을 늘 덮는다."""
+        from PIL import Image, ImageDraw
+        W, H = max(int(round(s.w * res)), 1), max(int(round(s.h * res)), 1)
+        todo = []
+        for it in s.items.values():
+            ps = it.parts()
+            dz = {p.name: p.depth(s.cam) for p in ps if p.kind != "cloth"}
+            for p in ps:
+                d = p.depth(s.cam)
+                if p.kind == "cloth":
+                    d = min([dz[c] for c in p.covers if c in dz] + [d]) - .5
+                todo.append((d, it.name, p))
+        todo.sort(key=lambda x: -x[0])
+        im = Image.new("I", (W, H), 0)
+        dr = ImageDraw.Draw(im)
+        names = []
+        for d, nm, p in todo:
+            o = p.outline(s.cam)
+            if len(o) > 2:
+                names.append((nm, p.name))
+                dr.polygon([tuple(q) for q in o * res], fill=len(names))
+        return np.asarray(im, np.int32), names
+
+    def visible(s, item, part=None, res=1.):
+        """물건(또는 그 부위)에서 앞의 것에 가리지 않고 보이는 자리. (h*res, w*res) bool.
+        뒤의 것을 나중에 칠할 때(창틀의 눈, 간판) 이 마스크 안에서만 칠하면 앞에 선 사람을 덮지 않는다"""
+        lab, names = s.zmap(res)
+        keep = [i + 1 for i, (nm, pn) in enumerate(names) if nm == item and (part is None or pn == part or (isinstance(part, (tuple, list)) and pn in part))]
+        return np.isin(lab, keep)
+
+    def contour(s, item, parts=None, res=2., min_len=6., visible=False):
+        """물건(사람)의 덩어리를 합친 바깥선(캔버스 좌표 폴리라인 목록, 긴 것부터). 덩어리마다 따로 두른 선이 아니라
+        몸통, 팔, 다리, 옷이 이어진 한 덩어리의 윤곽이다. 관절인형처럼 보이지 않게 이 선을 따라 윤곽을 잡는다.
+        visible=True면 앞의 것에 가려진 자리를 뺀, 실제로 보이는 부분의 윤곽이다"""
+        m = s.visible(item, parts, res) if visible else s.mask([item], res, parts)
+        return [q / res for q in _trace(m) if np.hypot(*np.diff(q, axis=0).T).sum() / res >= min_len]
+
     # ── 검사
     def audit(s):
         """그리기 전에 알아야 할 어긋남을 문장으로 돌려준다: 관절 범위, 닿지 않은 팔다리, 바닥에 뜨거나 묻힌 발,
@@ -878,7 +1061,7 @@ class Scene:
         out = []
         for f in s.figures():
             out += list(f.notes.values())
-            ps = f.parts()
+            ps = f._body()
             low = min(p.pts[:, 1].min() for p in ps)
             feet = min(p.pts[:, 1].min() for p in ps if p.name.endswith("_foot"))
             if low < s.floor - 1.5:
@@ -955,7 +1138,8 @@ class Scene:
                 q = np.c_[np.interp(t, L, pts[:, 0]), np.interp(t, L, pts[:, 1])]
                 d.line([tuple(x) for x in q], fill=col, width=w)
 
-        COL = dict(axis=(220, 40, 40), outline=(235, 120, 20), face=(150, 40, 200), hand=(200, 60, 120), edge=(30, 110, 210))
+        COL = dict(axis=(220, 40, 40), outline=(235, 120, 20), cloth=(20, 150, 140), face=(150, 40, 200), hand=(200, 60, 120), edge=(30, 110, 210),
+                   contour=(40, 40, 40))
         p1 = faded(base, .35)
         d1 = ImageDraw.Draw(p1)
         ls = s.lines(hidden=True)

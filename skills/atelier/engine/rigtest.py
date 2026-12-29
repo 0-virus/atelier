@@ -159,6 +159,25 @@ def run():
     rim = [v for nm, P, v, _ in bw.curves(sc.cam) if nm == f"bowl_ring{len(bw.rr) - 1}"][0]
     check("위에서 본 그릇 입구는 다 보인다", np.all(rim))
 
+    # 10b. 기운 회전체와 우산: 윤곽선은 여전히 접선이고, 우산대는 덮개 한가운데를 지난다
+    worst = 0.
+    for obj in (Cylinder((0, 60, 0), 3, 80, tilt=35, toward=60), bowl((30, 0, 20), d=20, h=9)):
+        obj = Lathe(obj.at, obj.profile, obj.open, tilt=25, toward=-40) if obj.tilt == 0 else obj
+        for nm, P, _, _ in obj.curves(sc.cam):
+            if "contour" in nm:
+                q = (P - obj.at) @ obj.R
+                th = np.arctan2(q[:, 2], q[:, 0])
+                n = np.c_[np.cos(th), -np.interp(q[:, 1], obj.yy, obj._slope()), np.sin(th)] @ obj.R.T
+                v = P - sc.cam.eye
+                worst = max(worst, np.abs((n * v).sum(1) / np.linalg.norm(n, axis=1) / np.linalg.norm(v, axis=1)).max())
+    check("기운 회전체의 윤곽선도 겉면을 스친다", worst < 1e-6, f"{worst:.1e}")
+    um = umbrella((0, 100, 0), d=100, shaft=85, tilt=20, toward=30)
+    can, stick = um.items
+    top = can.world([0, can.yy.max(), 0])
+    off = np.linalg.norm(np.cross(top - stick.at, stick.axis()))
+    check("우산대가 덮개 가운데를 지난다", off < 1e-6 and np.dot(stick.axis(), [0, 1, 0]) < .95)
+    check("기운 원기둥 안의 점", Cylinder((0, 0, 0), 5, 50, tilt=90, toward=90).inside([25, 0, 0]) > 4)
+
     # 11. 검사: 바닥에 묻힘, 뜸, 물건을 뚫음, 두 사람이 겹침
     sc = Scene(None, 1200, 800, eye=(0, 140, 600), look=(0, 80, 0))
     t = sc.add(table((0, 0, 0), (100, 60), 74))
@@ -183,8 +202,28 @@ def run():
     s_ = sit.figure("s", at=(0, 4)).pose("sit").ground(45, on="seat")
     check("의자에 앉은 사람은 떠 있지 않다", not sit.audit(), str(sit.audit()))
 
+    # 11b. 옷과 가림: 외투 밑의 허벅지는 안 보이고 밑단 아래 정강이는 보인다. 앞에 선 사람이 뒤의 창턱을 가린다
+    vs = Scene(None, 1000, 800, eye=(0, 130, 520), look=(0, 90, 0), lens=40)
+    vs.add(Box((0, 0, -60), (300, 90, 10), name="ledge"))
+    p = vs.figure("p", at=(0, 0)).pose("stand").ground().wear(hem=1.3, bulk=1.15)
+    thigh, shin = vs.visible("p", "l_thigh").sum(), vs.visible("p", "l_shin").sum()
+    check("외투가 허벅지를 덮고 정강이 아래는 보인다", thigh == 0 and shin > 50, f"{thigh}, {shin}")
+    led, body = vs.visible("ledge"), vs.mask(["p"])
+    check("앞에 선 사람 자리는 창턱 마스크에서 빠진다", not (led & body).any() and led.sum() > 1000)
+    check("칠하는 순서는 먼 것부터", vs.order() == ["ledge", "p"])
+    y = float(np.nonzero(led.any(1))[0].mean())
+    runs = clip([(0, y), (1000, y)], led)
+    check("창턱을 가로지르는 획이 사람 앞에서 끊긴다", len(runs) >= 2 and all(not body[int(round(y)), int(round(x))] for r_ in runs for x, _ in r_))
+    cs = vs.contour("p", visible=True)
+    m = vs.mask(["p"])
+    ys, xs = np.nonzero(m)
+    box = np.ptp(cs[0], axis=0)
+    check("한 사람의 바깥선은 한 줄로 이어진다", len(cs) == 1 and abs(box[0] - np.ptp(xs)) < 3 and abs(box[1] - np.ptp(ys)) < 3, f"{len(cs)}줄")
+
     # 12. 저장하고 다시 불러오면 같은 안내선, 같은 실루엣
     sc.add(Group([Box((-120, 0, -40), (30, 30, 30), name="g1"), bottle((-120, 30, -40), name="g2")], "stack"))
+    sc.add(umbrella((150, 100, 40), tilt=15, toward=-30))
+    sc["a"].wear(hem=1.1)
     with tempfile.TemporaryDirectory() as d:
         sc.save(folder=d)
         s2 = Scene.load(name="scene", folder=d)
