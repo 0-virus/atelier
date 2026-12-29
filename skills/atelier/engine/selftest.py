@@ -70,5 +70,12 @@ if __name__ == "__main__":
     knit(c, coat, srgb("#a8708a"), r, math.pi / 2, gap=6, L=5, w=1)
     assert len(cr([(0, 0), (10, 0), (10, 10)], 4)) == 12 and coat.sum() > 2000 and arm.sum() > 300
     c.view("work/person.jpg")
+    sk = []                                                       # 구도 스케치를 번호 붙인 한 장으로 모은다
+    for i, g in enumerate(("#c9c4d6", "#b9c9c0", "#d8c6b4")):
+        k = Canvas(300, 200, "paper", g, scale=1)
+        k.stroke("pencil", [(30, 150), (150, 60 + 30 * i), (270, 150)], 3, srgb("#4a4550"))
+        sk.append(k)
+    p = sheet(sk, "work/sketches.jpg", height=200)
+    assert p.exists()
     assert n > 50 and np.isfinite(c.C).all()
     print("이상 없음")

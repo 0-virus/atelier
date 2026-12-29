@@ -158,3 +158,24 @@ def knit(c, m, col, r, ang, gap=3.2, L=4.5, w=1.4, flow=.35):
         a, b = p - d * L * .5 + n * .7, p + d * L * .5
         if at(m, *np.round(b).astype(int)):
             c.stroke("pencil", [a, (a + b) / 2 - n * .5, b], w, col, flow=flow * r.uniform(.6, 1.1))
+
+
+def sheet(cs, path="work/sketches.jpg", height=420, gap=24):
+    """구도 스케치 여러 장을 번호(1, 2, 3 …)를 붙여 한 장으로 모은다. 캔버스에 획을 더하지 않으므로 붓질 기록과 영상에 영향이 없다."""
+    ims = []
+    for c in cs:
+        c.flush()
+        im = c.look()
+        ims.append(cv2.resize(im, (round(im.shape[1] * height / im.shape[0]), height), interpolation=cv2.INTER_AREA))
+    top = 64
+    W = sum(im.shape[1] for im in ims) + gap * (len(ims) + 1)
+    out = np.full((height + top + gap, W, 3), 255, np.uint8)
+    x = gap
+    for i, im in enumerate(ims):
+        out[top:top + height, x:x + im.shape[1]] = im
+        cv2.putText(out, str(i + 1), (x, top - 14), cv2.FONT_HERSHEY_SIMPLEX, 1.4, (40, 40, 40), 3, cv2.LINE_AA)
+        x += im.shape[1] + gap
+    p = HERE / path
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes())
+    return p
