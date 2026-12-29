@@ -58,5 +58,9 @@ if __name__ == "__main__":
     b.reach("r_arm", (62, 96, 2), end="palm").look(a.points()["eyes"])
     n = sc.trace(c, width=1.2, color=srgb("#5a5550"), flow=.25, r=np.random.default_rng(2))
     sc.check(c, "work/check.jpg")
+    b.style(hair="bob", eyes="open").wear(hem=1.1, scarf=True, gloves="mitten", hat="beanie")      # 사람 하나를 부위별로 칠해 본다
+    paint_person(c, sc, "b", dict(coat="#c88a9b", pants="#403a52", boots="#9a7458", skin="#ecc0a0", hair="#6b4a3a", scarf="#a8d8c4",
+                                  glove="#f4f0ea", hat="#f4f0ea"), np.random.default_rng(3))
+    c.view("work/person.jpg")
     assert n > 50 and np.isfinite(c.C).all()
     print("이상 없음")

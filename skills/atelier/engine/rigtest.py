@@ -218,7 +218,36 @@ def run():
     m = vs.mask(["p"])
     ys, xs = np.nonzero(m)
     box = np.ptp(cs[0], axis=0)
-    check("한 사람의 바깥선은 한 줄로 이어진다", len(cs) == 1 and abs(box[0] - np.ptp(xs)) < 3 and abs(box[1] - np.ptp(ys)) < 3, f"{len(cs)}줄")
+    rest = sum(np.hypot(*np.diff(q, axis=0).T).sum() for q in cs[1:])
+    main = np.hypot(*np.diff(cs[0], axis=0).T).sum()
+    lo_, hi_ = cs[0].min(0), cs[0].max(0)
+    inner = all(((q >= lo_ - 1) & (q <= hi_ + 1)).all() for q in cs[1:])
+    check("한 사람의 바깥선은 한 줄이고, 나머지는 그 안의 틈(팔과 몸 사이)이다", inner and rest < .25 * main and abs(box[0] - np.ptp(xs)) < 3 and abs(box[1] - np.ptp(ys)) < 3,
+          f"{len(cs)}줄, 나머지 {rest / main:.0%}")
+
+    # 11c. 얼굴, 머리카락, 목도리, 장갑, 모자
+    fs = Scene(None, 1000, 800, eye=(0, 150, 260), look=(0, 150, 0), lens=70)
+    a = fs.figure("a", at=(0, 0)).pose("stand").ground().style(hair="short", eyes="open")
+    a.wear(hem=1.2, scarf=True, gloves="mitten", hat="beanie").hand("l", "grip")
+    lab, names = fs.zmap()
+    at_ = lambda k: names[lab[int(round(fs.xy("a", k)[1])), int(round(fs.xy("a", k)[0]))] - 1][1]
+    check("앞에서 보면 눈과 입은 머리카락에 덮이지 않는다", at_("l_eye") in ("head", "jaw") and at_("lips") in ("jaw", "head", "nose"), f"{at_('l_eye')}, {at_('lips')}")
+    check("이마 위는 모자, 정수리 방울도 보인다", fs.visible("a", "hat").sum() > 50 and fs.visible("a", "hat_pom").sum() > 5)
+    check("목도리 끝이 앞에서 보인다", fs.visible("a", ("scarf_tail0", "scarf_tail1")).sum() > 30)
+    check("벙어리장갑이 네 손가락을 덮는다", fs.visible("a", tuple(f"{s_}_finger{i}" for s_ in "lr" for i in range(4))).sum() == 0)
+    check("손 모양 grip", a.A["l_hand"][0] == .9 and a.A["l_thumb"][0] == .85)
+    feats = {nm for nm, _, _, k in a.curves() if k == "feature"}
+    check("얼굴 선(눈썹, 눈, 코, 입술, 귀)", {"l_brow", "r_brow", "nose", "lips", "l_ear_rim"} <= feats and {"l_eye_up", "l_eye_lo"} <= feats)
+    folds = {nm for nm, _, _, k in a.curves() if k == "fold"}
+    check("옷 선(깃, 여밈, 단추, 소맷부리)", {"lapell", "opening", "button0", "l_cuff"} <= folds)
+    n0 = fs.cam.project(a.points()["nose_tip"])[0] - fs.cam.project(a.points()["head_c"])[0]
+    a.set(neck=(0, 40, 0))
+    n1 = fs.cam.project(a.points()["nose_tip"])[0] - fs.cam.project(a.points()["head_c"])[0]
+    check("고개를 돌리면 코도 따라 돈다", abs(n0) < 1 and n1 > 5, f"{n0:.1f} -> {n1:.1f}")
+    a.set(neck=(0, 0, 0)).place(facing=180)
+    check("등 뒤에서는 목도리 끝이 외투에 가린다", fs.visible("a", ("scarf_tail0", "scarf_tail1")).sum() == 0)
+    check("등 뒤에서는 얼굴 선이 안 보인다", not fs.lines(kinds=("feature",), names=["a"]) or
+          all(L["part"].endswith("ear_rim") for L in fs.lines(kinds=("feature",), names=["a"])))
 
     # 12. 저장하고 다시 불러오면 같은 안내선, 같은 실루엣
     sc.add(Group([Box((-120, 0, -40), (30, 30, 30), name="g1"), bottle((-120, 30, -40), name="g2")], "stack"))

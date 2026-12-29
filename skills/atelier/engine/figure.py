@@ -215,7 +215,7 @@ class Figure:
     def __init__(s, height=170, heads=7.5, build=1., shoulders=1., hips=1., at=(0, 0), facing=0, name="figure"):
         s.name, s.height, s.heads, s.build, s.shoulders, s.hips = name, float(height), float(heads), float(build), float(shoulders), float(hips)
         s.facing = float(facing)
-        s.A, s.notes, s.cloth = {}, {}, None
+        s.A, s.notes, s.cloth, s.hairdo, s.eyes = {}, {}, None, None, "closed"
         g = 1 / (.13 * s.heads)                         # 머리 배율(7.69등신이 1)
         b = (1 - .115 * g) / .885                       # 몸 배율: 정수리가 정확히 height에 오게 한다
         s.b, s.g = s.height * b, s.height * g           # 몸, 머리의 단위 길이(cm)
@@ -261,6 +261,19 @@ class Figure:
             s.A[k] = tuple(out)
         s._cache = None
         return s
+
+    HANDS = dict(  # 손 모양: (손가락을 쥔 정도, 엄지를 쥔 정도, 손목 굽힘, 손바닥을 아래로 돌림(None이면 그대로))
+        open=(0, 0, 0, None), relax=(.3, .2, 0, None), hold=(.8, .6, 0, None), grip=(.9, .85, 0, None), fist=(1, 1, 0, None),
+        type=(.35, .15, -15, 80), rest=(.12, .1, -5, 80), pocket=(.5, .4, 10, None))
+
+    def hand(s, side, shape):
+        """손 모양을 고른다. side: l r, shape: open relax hold(가방 손잡이) grip(우산대, 막대) fist type(자판 위) rest(탁자에 얹음) pocket.
+        type과 rest는 손바닥이 아래를 보게 팔뚝도 돌린다. reach보다 먼저 부르면 그 손목 각도로 뻗는다."""
+        curl, th, wb, roll = s.HANDS[shape]
+        kw = {f"{side}_hand": curl, f"{side}_thumb": th, f"{side}_wrist": (wb, s.A.get(f"{side}_wrist", (0, 0))[1])}
+        if roll is not None:
+            kw[f"{side}_elbow"] = (s.A.get(f"{side}_elbow", (0, 0))[0], roll)
+        return s.set(**kw)
 
     def place(s, at=None, facing=None, y=None):
         """자리와 방향을 옮긴다. at=(x, z)"""
@@ -335,7 +348,7 @@ class Figure:
                 p = p + Rl @ np.array([0, -ln * B * frac, 0])
                 pts.append(p.copy())
             fingers.append([L(q) for q in pts])
-        p, d = np.array([-.004 * B, -.012 * B, .022 * B]), np.array([0, -.7, .7]) / math.sqrt(.98)
+        p, d = np.array([-.004 * B, -.012 * B, .022 * B]), np.array([-.25, -.9, .36]) / np.linalg.norm([-.25, -.9, .36])
         ax = np.cross(d, [-1, 0, 0])
         pts = [p.copy()]
         for ln, bend in ((.025, 25), (.02, 40), (.015, 45)):
@@ -361,24 +374,37 @@ class Figure:
             out[f"{side}_palm"] = palm.mean(0)
             out[f"{side}_fingertip"] = fingers[1][-1]
             out[f"{side}_thumbtip"] = fingers[4][-1]
+            sg = 1 if side == "l" else -1
+            out[f"{side}_eye"] = out[f"{side}_pupil"] = s._hl((sg * .36, -.02, math.sqrt(1 - .36 ** 2 - .02 ** 2)))
+            out[f"{side}_cheek"] = s._hl((sg * .5, -.32, math.sqrt(1 - .25 - .1)))
+        out["nose_tip"] = s._hl((0, -.33, 1.18))
+        out["lips"] = s._hl((0, -.6, math.sqrt(1 - .36)))
         return out
 
     def parts(s):
-        """볼록한 덩어리들. 인형(마네킹)의 겉모습이고, 옷을 입혔으면 옷도 들어 있다(kind="cloth")."""
-        return s._body() + s._cloth()
+        """볼록한 덩어리들. 인형(마네킹)의 겉모습이고, 머리카락(kind="hair")과 옷(kind="cloth")을 입혔으면 그것도 들어 있다."""
+        return s._body() + s._hair() + s._cloth()
+
+    def _hl(s, local):
+        """머리의 자리(머리 반지름 단위: x 인물의 왼쪽, y 위, z 얼굴 쪽) -> cm"""
+        c, R, semi = s._head()
+        return c + (np.asarray(local, float) * semi) @ R.T
 
     def _body(s):
         J, B, u = s.joints(), s.b, s.build
         P = lambda j: J[j][0]
-        pts = s.points()
         out = []
         c, R, semi = s._head()
         out.append(_Part("head", _ellipsoid(c, R, semi), s))
+        out.append(_Part("jaw", _ellipsoid(s._hl((0, -.42, .22)), R, semi * np.array([.74, .56, .72])), s))   # 턱과 뺨: 옆에서 보면 턱이 앞으로 나온다
+        out.append(_Part("nose", _blob([(s._hl((0, -.08, .9)), .07 * semi[0]), (s._hl((0, -.33, 1.1)), .1 * semi[0])]), s))
+        for side, sg in (("l", 1), ("r", -1)):
+            out.append(_Part(f"{side}_ear", _ellipsoid(s._hl((sg * .97, -.14, -.06)), R, semi * np.array([.12, .22, .15])), s))
         out.append(_Part("neck", _blob([(P("neck"), .032 * B * u), (P("head"), .03 * B * u)]), s))
-        for name, j, cen, semi in (("chest", "chest", (0, .06, 0), (.085 * s.shoulders, .08, .06)), ("belly", "waist", (0, .05, .005), (.072, .065, .055)),
-                                   ("pelvis", "pelvis", (0, -.01, -.005), (.095 * s.hips, .065, .065))):
+        for name, j, cen, semi_ in (("chest", "chest", (0, .06, 0), (.085 * s.shoulders, .08, .06)), ("belly", "waist", (0, .05, .005), (.072, .065, .055)),
+                                    ("pelvis", "pelvis", (0, -.01, -.005), (.095 * s.hips, .065, .065))):
             Pj, Rj = J[j]
-            out.append(_Part(name, _ellipsoid(Pj + Rj @ (np.array(cen) * B), Rj, np.array(semi) * B * np.array([u, 1, u])), s))
+            out.append(_Part(name, _ellipsoid(Pj + Rj @ (np.array(cen) * B), Rj, np.array(semi_) * B * np.array([u, 1, u])), s))
         for side in "lr":
             q = lambda j: P(f"{side}_{j}")
             out += [_Part(f"{side}_delt", _blob([(q("clav"), .022 * B * u), (q("shoulder"), .032 * B * u)]), s),
@@ -390,11 +416,39 @@ class Figure:
             out.append(_Part(f"{side}_foot", _blob([(Pa, .02 * B), (Pa + Ra @ (np.array([0, -.024, -.028]) * B), .016 * B),
                                                     (Pa + Ra @ (np.array([0, -.03, .105]) * B), .01 * B)]), s))
             palm, fingers = s._hand(side)
-            out.append(_Part(f"{side}_hand", np.vstack([palm] + [f for f in fingers]), s))
+            out.append(_Part(f"{side}_hand", np.vstack([palm, _blob([(q("wrist"), .016 * B)])]), s))
+            for i, f in enumerate(fingers):             # 손가락마다 마디를 따라 가늘어지는 덩어리. 4는 엄지
+                r0 = (.0068 if i == 4 else .0058) * B
+                out.append(_Part(f"{side}_finger{i}", _blob([(p, r0 * (1 - .12 * k)) for k, p in enumerate(f)]), s))
+        return out
+
+    HAIR = dict(  # 머리 모양: (얼굴 쪽을 자르는 면의 법선, 거리), (목덜미를 자르는 면), 부피
+        short=((0, -.45, .89), .52, (0, -.85, -.52), .8, 1.07),
+        crop=((0, -.45, .89), .58, (0, -.85, -.52), .85, 1.04),
+        bob=((0, -.1, .99), .22, (0, -1, -.1), .75, 1.12),
+        long=((0, -.1, .99), .22, (0, -1, -.1), .85, 1.12),
+        bun=((0, -.45, .89), .52, (0, -.85, -.52), .7, 1.06))
+
+    def _hair(s):
+        """머리카락: 머리 껍질에서 얼굴 쪽과 목덜미를 평면으로 잘라 낸 볼록한 덩어리(가르마는 그리는 쪽이 정한다)"""
+        if not s.hairdo:
+            return []
+        nf, df, nn, dn, k = s.HAIR[s.hairdo]
+        u = _SPH * k
+        keep = (u @ np.array(nf) < df * np.linalg.norm(nf)) & (u @ np.array(nn) < dn * np.linalg.norm(nn))
+        cov = ("head", "l_ear", "r_ear") if s.hairdo in ("bob", "long") else ("head",)
+        out = [_Part("hair", s._hl(np.vstack([u[keep], [[0, k, 0]]])), s, "hair", cov)]
+        if s.hairdo == "long":
+            J, B = s.joints(), s.b
+            Pc, Rc = J["chest"]
+            out.append(_Part("hair_back", _blob([(s._hl((0, -.2, -.75)), .85 * s._head()[2][0]), (Pc + Rc @ (np.array([0, .07, -.07]) * B), .05 * B)]),
+                             s, "hair", ("neck",)))
+        if s.hairdo == "bun":
+            out.append(_Part("hair_bun", _blob([(s._hl((0, .55, -.85)), .35 * s._head()[2][0])]), s, "hair", ("head",)))
         return out
 
     def curves(s):
-        """3D 안내선: (이름, 점들 cm, 보이는가(점마다) 또는 None, 종류)"""
+        """3D 안내선: (이름, 점들 cm, 보이는가(점마다) 또는 법선 또는 None, 종류)"""
         J, pts = s.joints(), s.points()
         P = lambda j: J[j][0]
         out = [("spine", np.array([P("pelvis"), P("waist"), P("chest"), P("neck"), P("head"), pts["crown"]]), None, "axis"),
@@ -427,44 +481,210 @@ class Figure:
             k = np.sqrt(1 - y * y)
             ang = np.radians(sgn * 95)
             out.append(("ear_" + ("l" if sgn > 0 else "r"), *on(np.c_[sx * k * math.sin(ang), sy * y, sz * k * math.cos(ang)]), "face"))
+        return out + s._features() + s._folds()
+
+    def _features(s):
+        """얼굴을 그리는 선(kind="feature"): 눈썹, 눈, 콧방울, 입술, 귀. 머리가 향한 방향에서 계산하므로 고개를 돌리거나 숙여도 제자리에 온다.
+        eyes: closed(감은 눈) | open(뜬 눈. 눈동자는 points의 l_pupil, r_pupil)"""
+        c, R, semi = s._head()
+        out = []
+
+        def surf(x, y):                                 # 얼굴 앞면 위의 점(타원체 겉면)과 법선
+            z = np.sqrt(np.clip(1 - x * x - y * y, .02, 1))
+            loc = np.c_[x, y, z]
+            return s._hl(loc), (loc / semi) @ R.T
+        t = np.linspace(-1, 1, 7)
+        for sd, sg in (("l", 1), ("r", -1)):
+            ex = sg * .36
+            out.append((f"{sd}_brow", *surf(ex + sg * t * .17 + .02 * sg, .17 + .04 * (1 - t * t) - .02 * t * sg), "feature"))
+            if s.eyes == "open":
+                up = surf(ex + t * .12, -.02 + .045 * (1 - t * t))
+                lo = surf(ex + t * .12, -.02 - .025 * (1 - t * t))
+                out += [(f"{sd}_eye_up", *up, "feature"), (f"{sd}_eye_lo", *lo, "feature")]
+            else:
+                out.append((f"{sd}_eye", *surf(ex + t * .12, -.03 - .035 * (1 - t * t)), "feature"))
+            out.append((f"{sd}_ear_rim", s._hl(np.c_[np.full(7, sg * 1.04), -.14 + .2 * np.sin(np.linspace(-1.4, 1.6, 7)), -.06 + .13 * np.cos(np.linspace(-1.4, 1.6, 7))]),
+                        np.tile(R[:, 0] * sg, (7, 1)), "feature"))
+        tip = s._hl((0, -.33, 1.18))
+        out.append(("nose", np.array([s._hl((.07, -.1, .98)), s._hl((.09, -.3, 1.08)), tip, s._hl((-.09, -.3, 1.08)), s._hl((-.07, -.1, .98))]),
+                    np.tile(R[:, 2], (5, 1)), "feature"))
+        out.append(("nostrils", np.array([s._hl((.1, -.38, 1.02)), s._hl((0, -.4, 1.06)), s._hl((-.1, -.38, 1.02))]), np.tile(R[:, 2], (3, 1)), "feature"))
+        out.append(("lips", *surf(t * .17, -.58 + .02 * (1 - t * t)), "feature"))
+        out.append(("lip_lo", *surf(t * .1, -.66 - .015 * (1 - t * t)), "feature"))
         return out
 
-    def wear(s, hem=1.4, bulk=1.15, sleeves=1.):
+    def wear(s, hem=1.4, bulk=1.15, sleeves=1., collar=True, buttons=4, scarf=False, gloves=None, hat=None):
         """옷(외투, 웃옷)을 입힌다. 옷은 몸을 덮는 덩어리이고, 몸의 그 부분은 옷 밑으로 가려진다.
         hem: 밑단의 자리(0 엉덩이, 1 무릎, 2 발목. 짧은 웃옷 .1, 반코트 .6, 무릎 코트 1.1, 긴 코트 1.6),
-        bulk: 옷의 부피(몸 굵기의 배율), sleeves: 소매 길이(1이면 손목까지, 0이면 소매 없음). wear(None)이면 벗긴다."""
-        s.cloth = None if hem is None else dict(hem=float(hem), bulk=float(bulk), sleeves=float(sleeves))
+        bulk: 옷의 부피(몸 굵기의 배율), sleeves: 소매 길이(1이면 손목까지, 0이면 소매 없음),
+        collar: 깃과 여밈, buttons: 단추 수(0이면 없음), scarf: 목에 감은 목도리, gloves: None | "glove"(다섯 손가락) | "mitten"(벙어리장갑),
+        hat: None | "beanie"(털모자) | "cap". wear(None)이면 벗긴다."""
+        s.cloth = None if hem is None else dict(hem=float(hem), bulk=float(bulk), sleeves=float(sleeves), collar=bool(collar), buttons=int(buttons),
+                                                scarf=bool(scarf), gloves=gloves, hat=hat)
         return s
+
+    def style(s, hair=None, eyes=None):
+        """머리 모양(short crop bob long bun, None이면 민머리 덩어리)과 눈(closed open)"""
+        if hair is not None:
+            s.hairdo = hair or None
+        if eyes is not None:
+            s.eyes = eyes
+        return s
+
+    def _torso(s, y, side=0., out=1.):
+        """옷 몸판 겉면의 점과 법선. y: 높이(1 목 밑, 0 허리, -1 엉덩이 밑), side: -1(오른쪽)~1(왼쪽) 둘레의 자리, out: 1이면 앞, -1이면 뒤"""
+        J, B, k = s.joints(), s.b, (s.cloth or {}).get("bulk", 1.)
+        if y >= 0:
+            Pj, Rj = J["chest"]
+            cen, sem = np.array([0, .06, 0]) * B, np.array([.085 * s.shoulders, .08, .06]) * B
+            ly = -.6 + 1.6 * y
+        else:
+            Pj, Rj = J["pelvis"]
+            cen, sem = np.array([0, -.01, -.005]) * B, np.array([.095 * s.hips, .065, .065]) * B
+            ly = .75 + 1.5 * y
+        ly = float(np.clip(ly, -.97, .97))
+        r = math.sqrt(1 - ly * ly)
+        a = side * math.pi / 2
+        loc = np.array([math.sin(a) * r, ly, out * math.cos(a) * r])
+        p = Pj + Rj @ (cen + loc * sem * k * np.array([s.build, 1, s.build]))
+        return p, Rj @ (loc / (sem * k))
+
+    def _folds(s):
+        """옷의 선(kind="fold"): 깃, 여밈, 단추, 소맷부리, 주머니, 팔꿈치 안쪽 주름, 허리의 당김 주름, 무릎이 미는 주름, 뒤트임"""
+        if not s.cloth:
+            return []
+        cl, J, B = s.cloth, s.joints(), s.b
+        k, hem = cl["bulk"], cl["hem"]
+        P = lambda j: J[j][0]
+        out = []
+
+        def line(name, pairs):
+            pts = np.array([p for p, n in pairs])
+            nrm = np.array([n for p, n in pairs])
+            out.append((name, pts, nrm, "fold"))
+        if cl["collar"]:
+            for sg in (1, -1):                         # 깃: 목 옆에서 가슴 앞 여밈까지 V자
+                line(f"lapel{'lr'[sg < 0]}", [s._torso(1 - .5 * t, sg * (.42 - .4 * t), 1) for t in np.linspace(0, 1, 6)])
+            Pn, Rc = P("neck"), J["chest"][1]
+            a = np.linspace(-math.pi * .85, math.pi * .85, 15)
+            ring = Pn + (np.c_[np.sin(a) * .058 * B * k, np.full_like(a, -.005 * B), -np.cos(a) * .05 * B * k]) @ Rc.T
+            out.append(("collar", ring, np.c_[np.sin(a), np.zeros_like(a), -np.cos(a)] @ Rc.T, "fold"))
+            stop = -1 - min(hem, 1.5) * .9
+            line("opening", [s._torso(y, 0, 1) for y in np.linspace(.5, -1, 8)])
+            if hem > .2:                               # 밑단 앞: 두 다리 사이로 내려간다
+                lo = [(s._torso(-1, 0, 1)[0], s._torso(-1, 0, 1)[1])]
+                for t in np.linspace(.2, 1, 5):
+                    hk = min(hem, 1) * t
+                    m = (P("l_hip") + P("r_hip")) / 2 * (1 - hk) + (P("l_knee") + P("r_knee")) / 2 * hk
+                    if hem > 1 and t > .6:
+                        m = m * .7 + (P("l_ankle") + P("r_ankle")) / 2 * .3 * (hem - 1)
+                    fwd = J["pelvis"][1][:, 2]
+                    lo.append((m + fwd * .07 * B * k, fwd))
+                line("opening_lo", lo)
+            for i in range(cl["buttons"]):
+                p, n = s._torso(.35 - i * .38, .04, 1)
+                a = np.linspace(0, 2 * math.pi, 9)
+                u = np.cross(n, [0, 1, 0]); u /= np.linalg.norm(u) + 1e-9
+                v = np.cross(n, u)
+                out.append((f"button{i}", p + (np.outer(np.cos(a), u) + np.outer(np.sin(a), v)) * .006 * B, np.tile(n, (9, 1)), "fold"))
+        for sg in (1, -1):                             # 주머니 덮개, 허리 옆 당김 주름, 뒤 솔기
+            line(f"pocket{'lr'[sg < 0]}", [s._torso(-.55, sg * x, 1) for x in np.linspace(.45, .75, 4)])
+            line(f"waist{'lr'[sg < 0]}", [s._torso(y, sg * (.86 + .04 * y), 1) for y in np.linspace(.15, -.25, 4)])
+        line("back_seam", [s._torso(y, 0, -1) for y in np.linspace(.8, -1, 8)])
+        for side in "lr":
+            sh, el, wr = P(f"{side}_shoulder"), P(f"{side}_elbow"), P(f"{side}_wrist")
+            bend = s.A.get(f"{side}_elbow", (0, 0))[0]
+            u_, v_ = (wr - el) / np.linalg.norm(wr - el), (sh - el) / np.linalg.norm(sh - el)
+            mid = u_ + v_
+            if bend > 15 and np.linalg.norm(mid) > 1e-6:   # 팔꿈치 안쪽: 굽힌 만큼 주름이 늘어난다
+                mid /= np.linalg.norm(mid)
+                rr = .027 * B * k
+                for j in range(1 + int(bend > 50)):
+                    c0 = el + mid * rr * .9 + (u_ - v_) * rr * (j - .5) * .7
+                    pts = np.array([c0 - u_ * rr * .8, c0, c0 - v_ * rr * .8])
+                    out.append((f"{side}_elbow_fold{j}", pts, np.tile(mid, (3, 1)), "fold"))
+            if cl["sleeves"] > 0:                       # 소맷부리
+                end = el * (1 - min(cl["sleeves"], 1)) + wr * min(cl["sleeves"], 1)
+                ax = (wr - el) / np.linalg.norm(wr - el)
+                e1 = np.cross(ax, [0, 1, 0]); e1 = e1 / (np.linalg.norm(e1) + 1e-9) if np.linalg.norm(e1) > 1e-6 else np.cross(ax, [1, 0, 0])
+                e2 = np.cross(ax, e1)
+                a = np.linspace(0, 2 * math.pi, 17)
+                d = np.outer(np.cos(a), e1) + np.outer(np.sin(a), e2)
+                out.append((f"{side}_cuff", end - ax * .02 * B + d * .023 * B * k, d, "fold"))
+            if hem > .9:                               # 무릎이 외투를 밀어 생기는 주름: 무릎에서 엉덩이 쪽으로 벌어진다
+                kn, hp = P(f"{side}_knee"), P(f"{side}_hip")
+                fwd = J["pelvis"][1][:, 2]
+                push = (kn - hp) @ fwd
+                if push > .04 * B:
+                    tip = kn + fwd * .045 * B * k
+                    for dx in (-1, 1):
+                        top = hp * .55 + kn * .45 + fwd * .06 * B * k + J["pelvis"][1][:, 0] * dx * .03 * B
+                        out.append((f"{side}_knee_fold{dx}", np.array([tip, tip * .5 + top * .5, top]), np.tile(fwd, (3, 1)), "fold"))
+        return out
 
     def _cloth(s):
         if not s.cloth:
             return []
         J, B, u = s.joints(), s.b, s.build
-        hem, k, sl = s.cloth["hem"], s.cloth["bulk"], s.cloth["sleeves"]
+        cl = s.cloth
+        hem, k, sl = cl["hem"], cl["bulk"], cl["sleeves"]
         P = lambda j: J[j][0]
         body = {p.name: p for p in s._body()}
         shell = lambda name: body[name].pts.mean(0) + (body[name].pts - body[name].pts.mean(0)) * k
-        out = [_Part("coat", np.vstack([shell(n) for n in ("chest", "belly", "pelvis", "l_delt", "r_delt")]), s, "cloth",
+        Pn, Rc = P("neck"), J["chest"][1]
+        a = np.linspace(0, 2 * math.pi, 12, endpoint=False)
+        neckband = Pn + np.c_[np.sin(a) * .05 * B * k, np.full_like(a, -.012 * B), np.cos(a) * .045 * B * k] @ Rc.T
+        shoulders = _blob([(P("l_shoulder"), .03 * B * u * k), (P("r_shoulder"), .03 * B * u * k)])
+        out = [_Part("coat", np.vstack([shell("chest"), shell("belly"), shell("pelvis"), shoulders, neckband]), s, "cloth",   # 어깨는 목에서 비스듬히 내려온다
                      ("chest", "belly", "pelvis", "l_delt", "r_delt"))]
         if hem > .05:
             sph, cov = [], ["pelvis"]
             for side in "lr":
                 q = lambda j: P(f"{side}_{j}")
                 for t in np.linspace(0, min(hem, 1), 6):
-                    sph.append((q("hip") * (1 - t) + q("knee") * t, (.052 - .018 * t) * B * u * k + .02 * B * t))
+                    sph.append((q("hip") * (1 - t) + q("knee") * t, (.052 - .018 * t) * B * u * k + .022 * B * t))
                 cov.append(f"{side}_thigh")
                 if hem > 1:
                     for t in np.linspace(0, min(hem - 1, 1), 5):
-                        sph.append((q("knee") * (1 - t) + q("ankle") * t, (.034 - .012 * t) * B * u * k + .02 * B * (1 + t)))
+                        sph.append((q("knee") * (1 - t) + q("ankle") * t, (.034 - .012 * t) * B * u * k + .022 * B * (1 + t)))
                     cov.append(f"{side}_shin")
             out.append(_Part("skirt", np.vstack([_blob(sph), shell("pelvis")]), s, "cloth", cov))
         if sl > 0:
             for side in "lr":
                 q = lambda j: P(f"{side}_{j}")
-                out.append(_Part(f"{side}_sleeve_up", _blob([(q("shoulder"), .034 * B * u * k), (q("elbow"), .026 * B * u * k)]), s, "cloth",
+                out.append(_Part(f"{side}_sleeve_up", _blob([(q("shoulder"), .033 * B * u * k), (q("elbow"), .026 * B * u * k)]), s, "cloth",
                                  (f"{side}_upper_arm", f"{side}_delt")))
                 end = q("elbow") * (1 - min(sl, 1)) + q("wrist") * min(sl, 1)
-                out.append(_Part(f"{side}_sleeve_lo", _blob([(q("elbow"), .027 * B * u * k), (end, .022 * B * u * k)]), s, "cloth", (f"{side}_forearm",)))
+                out.append(_Part(f"{side}_sleeve_lo", _blob([(q("elbow"), .027 * B * u * k), (end, .023 * B * u * k)]), s, "cloth", (f"{side}_forearm",)))
+        if cl.get("scarf"):                             # 목에 감은 목도리: 둘레 마디들과 앞으로 늘어진 끝
+            a = np.linspace(0, 2 * math.pi, 10, endpoint=False)
+            ring = Pn + np.c_[np.sin(a) * .052 * B * k, .004 * B - .02 * B * np.cos(a), np.cos(a) * .047 * B * k] @ Rc.T
+            for i in range(10):
+                back = math.cos(a[i]) < -.2
+                out.append(_Part(f"scarf{i}", _blob([(ring[i], .021 * B), (ring[(i + 1) % 10], .021 * B)]), s, "cloth",
+                                 ("neck",) if back else ("neck", "coat")))
+            Pc = J["chest"][0]
+            t0 = Pc + Rc @ (np.array([.025, .085, .075]) * B * np.array([1, 1, k]))
+            for j, (dx, ln) in enumerate(((.0, .16), (.025, .12))):
+                tail = [t0 + Rc @ (np.array([dx + .005 * i, -ln * i / 3, .006 * i]) * B) for i in range(4)]
+                out.append(_Part(f"scarf_tail{j}", _blob([(p, .016 * B) for p in tail]), s, "cloth", ("coat", "chest")))
+        for side in "lr":
+            g = cl.get("gloves")
+            if g == "mitten":                           # 벙어리장갑: 네 손가락이 한 덩어리
+                fing = [p for p in s._body() if p.name in (f"{side}_hand",) + tuple(f"{side}_finger{i}" for i in range(4))]
+                pts = np.vstack([p.pts for p in fing])
+                c0 = pts.mean(0)
+                out.append(_Part(f"{side}_mitten", c0 + (pts - c0) * 1.08, s, "cloth", tuple(p.name for p in fing)))
+        if cl.get("hat"):
+            c, R, semi = s._head()
+            uu = _SPH * (1.12 if cl["hat"] == "beanie" else 1.08)
+            keep = uu[:, 1] > (.28 if cl["hat"] == "beanie" else .38) - .12 * uu[:, 2]
+            pts = s._hl(uu[keep])
+            if cl["hat"] == "cap":
+                pts = np.vstack([pts, s._hl(np.array([[x, .3, z] for x in (-.7, .7) for z in (1.1, 1.5)]))])
+            out.append(_Part("hat", pts, s, "cloth", ("head", "hair")))
+            if cl["hat"] == "beanie":                   # 방울
+                out.append(_Part("hat_pom", _blob([(s._hl((0, 1.2, -.05)), .24 * semi[0])]), s, "cloth", ("hat",)))
         return out
 
     def ground(s, y=0., on="feet"):
@@ -574,7 +794,7 @@ class Figure:
 
     def state(s):
         return dict(type="Figure", args=dict(height=s.height, heads=s.heads, build=s.build, shoulders=s.shoulders, hips=s.hips, facing=s.facing, name=s.name),
-                    root=s.root.tolist(), angles={k: list(v) for k, v in s.A.items()}, cloth=s.cloth)
+                    root=s.root.tolist(), angles={k: list(v) for k, v in s.A.items()}, cloth=s.cloth, hair=s.hairdo, eyes=s.eyes)
 
     @staticmethod
     def restore(d):
@@ -582,6 +802,9 @@ class Figure:
         f.root = np.array(d["root"], float)
         f.set(**{k: tuple(v) for k, v in d["angles"].items()})
         f.cloth = d.get("cloth")
+        if f.cloth:
+            f.wear(**f.cloth)
+        f.hairdo, f.eyes = d.get("hair"), d.get("eyes", "closed")
         return f
 
 
@@ -944,9 +1167,10 @@ class Scene:
         out = [p.outline(s.cam) for p in ps]
         return out[0] if part is not None and len(out) == 1 else out
 
-    def lines(s, kinds=("axis", "outline", "cloth", "face", "hand", "edge"), names=None, hidden=False):
+    def lines(s, kinds=("axis", "outline", "cloth", "hair", "face", "hand", "edge"), names=None, hidden=False):
         """안내선 목록. 각 항목: dict(pts=캔버스 좌표 (N,2), item, part, kind, hidden, depth). 먼 것부터.
-        kind: axis 뼈대, outline 몸의 덩어리, cloth 옷, face 얼굴 기준선, hand 손가락, edge 물건의 모서리, contour 한 덩어리 바깥선"""
+        kind: axis 뼈대, outline 몸의 덩어리, cloth 옷, hair 머리카락, face 얼굴 기준선, hand 손가락, edge 물건의 모서리,
+        contour 한 덩어리 바깥선, feature 얼굴을 그리는 선(눈썹, 눈, 코, 입술, 귀), fold 옷의 선(깃, 여밈, 단추, 소맷부리, 주름)"""
         out = []
         for it in s.items.values():
             if names is not None and it.name not in names:
@@ -956,7 +1180,7 @@ class Scene:
                 for q in s.contour(it.name):
                     out.append(dict(pts=q, item=it.name, part="contour", kind="contour", hidden=False, depth=dz))
             for p in it.parts():
-                kind = "cloth" if p.kind == "cloth" else "outline"
+                kind = p.kind if p.kind in ("cloth", "hair") else "outline"
                 if kind in kinds:
                     o = p.outline(s.cam)
                     if len(o) > 2:
@@ -1023,11 +1247,15 @@ class Scene:
         todo = []
         for it in s.items.values():
             ps = it.parts()
-            dz = {p.name: p.depth(s.cam) for p in ps if p.kind != "cloth"}
-            for p in ps:
+            raw = {p.name: p.depth(s.cam) for p in ps}
+            dz = {k: v for k, v in raw.items()}
+            for p in ps:                                # 덮는 것(옷, 머리카락)은 덮이는 것보다 앞에 온다. 다만 그 뒤에 있으면(등 뒤에서 본 목도리 끝) 가려진다
                 d = p.depth(s.cam)
-                if p.kind == "cloth":
-                    d = min([dz[c] for c in p.covers if c in dz] + [d]) - .5
+                if p.covers:
+                    cov = [dz[c] for c in p.covers if c in dz]
+                    if cov and d <= max(raw[c] for c in p.covers if c in raw) + 5:
+                        d = min(cov + [d]) - .5
+                    dz[p.name] = d
                 todo.append((d, it.name, p))
         todo.sort(key=lambda x: -x[0])
         im = Image.new("I", (W, H), 0)
@@ -1138,11 +1366,11 @@ class Scene:
                 q = np.c_[np.interp(t, L, pts[:, 0]), np.interp(t, L, pts[:, 1])]
                 d.line([tuple(x) for x in q], fill=col, width=w)
 
-        COL = dict(axis=(220, 40, 40), outline=(235, 120, 20), cloth=(20, 150, 140), face=(150, 40, 200), hand=(200, 60, 120), edge=(30, 110, 210),
-                   contour=(40, 40, 40))
+        COL = dict(axis=(220, 40, 40), outline=(235, 120, 20), cloth=(20, 150, 140), hair=(120, 80, 40), face=(150, 40, 200), hand=(200, 60, 120),
+                   edge=(30, 110, 210), contour=(40, 40, 40), feature=(90, 20, 120), fold=(20, 110, 100))
         p1 = faded(base, .35)
         d1 = ImageDraw.Draw(p1)
-        ls = s.lines(hidden=True)
+        ls = s.lines(hidden=True) + s.lines(kinds=("feature", "fold"))
         zs = [L["depth"] for L in ls]
         z0, z1 = (min(zs), max(zs)) if zs else (0, 1)
         for L in ls:
