@@ -84,6 +84,10 @@ def fills(r):
             d = np.abs(glance(c) - before).mean(-1)
             out, inn = (float(d[np.abs(near - v) < .4].mean() / d[near > 8].mean()) for v in (-1.5, 1.5))
             check(f"{kind}: 가장자리가 마스크의 경계에 온다", out < .3 and inn > .6, f"경계에서 1.5단위 밖 {out:.2f}, 안 {inn:.2f}")
+            if kind == "pencil":                                         # 흑연은 종이의 골까지 묻는다. 하얀 점이 남으면 목탄처럼 거칠다
+                v = _lab(c.C[112:240, 144:272])[..., 0]
+                rough = float(v.std() / (_lab(before)[..., 0].mean() - v.mean()))
+                check("pencil: 종이 알갱이가 남지 않는다", rough < .18, f"진하기에 대한 거칠기 {rough:.2f}")
         check(f"{kind}: 이미 된 자리는 건너뛴다", not any(idle) and more < 1, f"목표와 같으면 {max(idle)}획, 같은 겹을 또 부르면 {more:.0%}")
 
 

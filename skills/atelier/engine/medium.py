@@ -18,7 +18,7 @@ MEDIA = dict(
     pastel=dict(tool="chalk", w=(16, 9, 5), reach=11, n=(3, 7), gap=.95, sway=.12, turn=.15, tol=.045, delta=.12, vary=.01,
                 touch=(.4, .8), mix=.3, share=.9, rub=0, own=dict(skip=.2, streak=.1, jit=.03, press="flat")),
     pencil=dict(tool="pencil", w=(7, 2.6, 1.2), reach=26, n=(6, 13), gap=.85, sway=.06, turn=.22, tol=.035, delta=.25, vary=0.,
-                touch=(.85, 1.), mix=.15, share=.45, rub=0, own=dict(skip=.04, press="flick")),
+                touch=(1., 1.), mix=0., share=.3, rub=0, own=dict(skip=0., press="even")),
     dry=dict(tool="gouache", w=(10, 6), reach=12, n=(1, 2), gap=1., sway=.1, turn=.1, tol=.06, delta=.15, vary=.01,
              touch=(.6, 1.), mix=.2, share=1., rub=0, own=dict(skip=.5, dens=3.4, press="brush")),
     eraser=dict(tool="eraser", w=(12, 6), reach=10, n=(1, 3), gap=.9, sway=.15, turn=.1, tol=.05, delta=.2, vary=0.,
