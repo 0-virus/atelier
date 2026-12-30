@@ -1,7 +1,9 @@
 """엔진 점검: 모든 도구를 (1) 한꺼번에, (2) 잘게 끊어 칠한 결과가 비트 단위로 같은지 본다. 도구 견본도 work/tools.jpg로 남긴다.
+뼈대, 입체, 카메라도 점검하고(rigtest), 안내선을 실제 캔버스에 그어 채색 전 검사 견본을 work/check.jpg로 남긴다.
 python -m selftest"""
 import sys, time
 from hand import *
+import rigtest
 
 
 def chart(c):
@@ -43,4 +45,38 @@ if __name__ == "__main__":
             a.stroke(tool, bad, 20, (.2, .2, .2))
     a.flush()
     assert np.isfinite(a.C).all()
+    if not rigtest.run():
+        sys.exit(1)
+    c = Canvas(1000, 700, "paper", "#f2efe8", scale=1.2)    # 안내선을 획으로 긋고, 그 캔버스로 채색 전 검사를 한다
+    sc = Scene(c, eye=(-60, 135, 520), look=(0, 80, 0), lens=40)
+    sc.add(table((20, 0, -10), (100, 60), 74))
+    sc.add(chair((-58, 0, -10), seat=45, turn=90))
+    sc.add(bowl((30, 74, -10), d=18, h=8))
+    a = sc.figure("a", height=165, at=(-58, -10), facing=90).pose("sit").ground(45, on="seat")
+    a.reach("l_arm", (-8, 77, -20), end="palm").look(sc["bowl"].at + [0, 8, 0])
+    b = sc.figure("b", height=176, at=(94, 20), facing=-115).pose("stand").ground()
+    b.reach("r_arm", (62, 96, 2), end="palm").look(a.points()["eyes"])
+    n = sc.trace(c, width=1.2, color=srgb("#5a5550"), flow=.25, r=np.random.default_rng(2))
+    sc.check(c, "work/check.jpg")
+    r = np.random.default_rng(3)                                  # 뼈대의 점 위에 직접 고른 모양으로 칠해 본다
+    o = lambda k, x, y: np.array(sc.xy("b", k)) + np.array([x, y]) * sc.size("b", "chest", 1.)
+    coat = blob(c, [o("neck", -6, -1), o("chest", -13, -6), o("waist", -11, 0), o("pelvis", -13, 30), o("pelvis", 13, 30),
+                    o("waist", 11, 0), o("chest", 13, -6), o("neck", 6, -1)])
+    base(c, coat, srgb("#c88a9b"), r)
+    tone(c, coat, srgb("#7d5a78"), r, (1, .5), 12)
+    arm = poly(c, tube([o("r_shoulder", 0, 2), o("r_elbow", 0, 0), o("r_wrist", 0, 0)], [12, 10, 8]))
+    base(c, arm, srgb("#c88a9b"), r)
+    line(c, [o("r_elbow", -4, 0), o("r_elbow", 0, 2), o("r_elbow", 4, 0)], 1.2, srgb("#7d5a78"), r)
+    knit(c, coat, srgb("#a8708a"), r, math.pi / 2, gap=6, L=5, w=1)
+    assert len(cr([(0, 0), (10, 0), (10, 10)], 4)) == 12 and coat.sum() > 2000 and arm.sum() > 300
+    c.view("work/person.jpg")
+    sk = []                                                       # 구도 스케치를 번호 붙인 한 장으로 모은다
+    for i, g in enumerate(("#c9c4d6", "#b9c9c0", "#d8c6b4")):
+        k = Canvas(300, 200, "paper", g, scale=1)
+        k.stroke("pencil", [(30, 150), (150, 60 + 30 * i), (270, 150)], 3, srgb("#4a4550"))
+        sk.append(k)
+    p = sheet(sk, "work/sketches.jpg", width=400)
+    assert 0 < share(sc, "b") < 1
+    assert p.exists()
+    assert n > 50 and np.isfinite(c.C).all()
     print("이상 없음")
