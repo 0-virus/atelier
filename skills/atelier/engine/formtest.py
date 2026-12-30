@@ -175,6 +175,12 @@ def run():
     y, x = at(v, [30, 0, -39])
     near, far = v.open[y - 3:y + 4, x].min(), v.open[at(v, [30, 0, 30])]
     check("구석은 막히고 트인 데는 트였다", near < .3 and far > .97 and v.open[v.mask("a")].mean() > .97, f"구석 {near:.2f}, 바닥 {far:.2f}")
+    m = Clay()
+    for i in range(9):                                                              # 납작한 덩어리들. 화면을 8단위 비껴 보아 칸의 경계가 다른 데 오게 한다
+        m.ell("ab"[i % 2], r.uniform(-40, 40, 3) + [0, 10, 0], r.permutation([2, *r.uniform(8, 24, 2)]), turn=r.uniform(-60, 60, 3), k=3)
+    a, b = (m.look(Scene(Sheet, eye=(30, 45, 200), look=(0, 10, 0), lens=50, shift=(k, k)).cam).light(d, 60, (0, 1, 0), .3).hit for k in (0, 8))
+    gap = np.quantile(np.abs(a[:-8, :-8] - b[8:, 8:]), .99)
+    check("칸을 어디서 나누든 그림자가 같다", gap < .002, f"차이 {gap:.4f}")
     again = v.light(d, 40, (0, 1, 0), .3)
     check("다시 해도 같다", np.array_equal(again.lit, v.light(d, 40, (0, 1, 0), .3).lit))
 
@@ -252,6 +258,16 @@ def run():
     h, bar = v.h.copy(), (np.abs(yy - 120) < 18) & (np.abs(xx - 160) < 130)
     amb = v.dome("bar", bar, 40).light((0, 0, 1), .5, (0, 0, 0), 1).amb
     check("둥근 것 위에 얹어도 묻히지 않는다", (v.h - h)[bar].min() >= 0 and amb[bar].min() > .5 and amb[140, 160] < .6 < .9 < amb[200, 160], f"얹은 것 {amb[bar].min():.2f}, 바로 아래 {amb[140, 160]:.2f}, 먼 데 {amb[200, 160]:.2f}")
+
+    m, off = Clay().box("floor", (0, -10, 0), (900, 2, 900)).ell("a", (0, 20, 0), 26), 0.
+    for d in ((1, 1, 0), (-1, .8, -.6), (.3, 1, -1), (-1, .7, .5)):                 # 옆, 뒤, 앞에서 오는 빛
+        a, b, c = (v.light(d, 5, (0, 1, 0), 0).hit for v in (m.look(cam), m.look(cam).fold("a", [(150, 66), (180, 90)], 6, .8), m.look(cam).dome("b", np.hypot(xx - 165, yy - 78) < 6, 4)))
+        off = max(off, *(np.abs(a - q)[np.hypot(xx - 165, yy - 78) > 50].max() for q in (b, c)))
+    v = View(Sheet).dome("a", np.hypot(xx - 160, yy - 120) < 60, 200).light((1, .4, -.6), 5, (0, 1, 0), 0)
+    check("솟은 데는 그 언저리에만 그림자를 준다", off < .01 and v.hit[v.key > .1].min() > .9, f"빚은 면의 먼 데 {off:.3f}, 뒤에서 온 빛을 받는 테두리 {v.hit[v.key > .1].min():.2f}")
+    a, b = (v.fold("a", [(160, 40), (160, 200)], 10, .8).light((1, 0, .4), 2, (0, 1, 0), 0).hit for v in (
+        Clay().box("a", (0, 0, 0), (900, 900, 9)).look(View(Sheet).cam), View(Sheet).dome("a", np.ones((240, 320), bool), 20)))
+    check("주름의 그림자는 빚은 벽에서나 부풀린 판에서나 같다", np.abs(a - b).max() < .05 and a[120, 145] < .1 and a[120, 60] > .95, f"차이 {np.abs(a - b).max():.3f}")
 
     # 8. 결의 방향과 겉면 위의 선
     near = lambda a, b: np.abs((a - b + np.pi / 2) % np.pi - np.pi / 2)             # 선끼리의 각도 차

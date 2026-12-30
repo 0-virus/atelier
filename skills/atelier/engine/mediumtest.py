@@ -115,6 +115,11 @@ def shapes(r):
     q = ring(130, 110, 60)
     a = at(comb(c, [disk(130, 110, 60)]), *q.T)
     check("결이 면의 가장자리를 따라 돈다", near(a, np.arctan2(q[:, 1] - 110, q[:, 0] - 130) + np.pi / 2).max() < .1)
+    m, T = xx < 130, np.where(xx < 130, .3 + yy / h / 2, 0)               # 면 밖의 목표는 비어 있다(0)
+    c = blank(r)
+    lay(c, "oil", xx < 150, np.float32(extend(T, m)[..., None] * [1, 1, 1]), extend(np.where(m, .5, 9.), m), 1., r)
+    a = glance(c).mean(-1)
+    check("넓힌 자리가 안쪽 값으로 이어진다", np.array_equal(extend(T, m)[m], T[m]) and np.abs(a[20:200, 132:146] / a[20:200, 112:126] - 1).mean() < .1, f"{np.abs(a[20:200, 132:146] / a[20:200, 112:126] - 1).mean():.3f}")
     size = lambda ps: float(sum(poly(Canvas(w * 4, h * 4, "paper", (1, 1, 1), scale=.25), p * 4).sum() for p in ps)) / 16
     A, B = ring(100, 110, 40), ring(150, 110, 40)
     lens = 2 * 1600 * math.acos(50 / 80) - 50 / 2 * math.sqrt(4 * 1600 - 2500)        # 겹친 넓이
@@ -154,6 +159,22 @@ def flats(r):
     wash(c, [ring(100, 110, 40), ring(150, 110, 40)], col, r, load=.8, bloom=0, pool=0, grain=0)
     v = glance(c).mean(-1)
     check("물칠: 겹친 모양도 한 겹으로 칠한다", abs(v[105:115, 122:128].mean() / v[105:115, 80:90].mean() - 1) < .03)
+    ring_, isle, c = disk(130, 110, 70) & ~disk(130, 110, 45), disk(130, 110, 25), blank(r)
+    away = [disk(40, 40, 12), disk(222, 180, 14)]                          # 구멍이 여럿이면 실금이 다른 구멍을 가로지르지 않는다
+    before = glance(c)
+    wash(c, ~ring_ & ~away[0] & ~away[1], col, r, load=.8, bloom=0)
+    dark = 1 - glance(c).mean(-1) / before.mean(-1)
+    out, full = max(dark[_dist(k) > 3].max() for k in (ring_, *away)), dark[_dist(isle) > 3].min()
+    check("물칠: 구멍은 비우고 구멍 속의 섬은 칠한다", out < .05 and full > .2, f"구멍 {out:.3f}, 섬 {full:.2f}")
+    m = crisp(c, isle | ~disk(130, 110, 70), col, r, 0.)
+    check("과슈: 구멍 속의 섬도 칠한다", m[110, 130] and m[5, 5] and not m[110, 185])
+    c = blank(r)
+    wash(c, disk(130, 110, 80) & ~disk(130, 110, 40), col, r, load=.8, wet=8, bloom=0)
+    dark = 1 - glance(c).mean(-1) / before.mean(-1)
+    far = np.hypot(xx - 130, yy - 110)
+    rows = [np.array([dark[np.abs(far - R - t) < .7].mean() for t in range(-16, 17)]) for R in (80, 40)]        # 바깥 가장자리와 구멍의 가장자리를 가로질러 잰 진하기
+    soft = [int(((v > .15 * v.max()) & (v < .85 * v.max())).sum()) for v in rows]
+    check("물칠: 구멍의 가장자리도 풀린다", min(soft) > 8, f"바깥 {soft[0]}, 구멍 {soft[1]}단위에 걸쳐")
 
 
 def lines(r):
@@ -168,7 +189,7 @@ def lines(r):
     check("갈필: 한쪽은 짙고 젖고, 다른 쪽은 옅고 마른다", a.mean() > 1.4 * b.mean() and (b < .05).mean() > 2 * (a < .05).mean(), f"진하기 {a.mean():.2f} / {b.mean():.2f}, 빈 자리 {(a < .05).mean():.0%} / {(b < .05).mean():.0%}")
     check("갈필: 왼쪽 가장자리의 값이 왼쪽에 온다", up.mean() > down.mean())
     check("갈필: 마스크 안에만", dark[_dist(box) < -3].max() < .05)
-    for tool in ("pencil", "pen", "coal"):
+    for tool in ("pencil", "pen", "coal", "aqua"):
         c = blank(r, 2.4, "smooth")
         before = glance(c).mean()
         W, f = [2, 8, 2, 8, 2], [.85, .85, .85, .2, .2]
@@ -182,6 +203,12 @@ def lines(r):
         v = np.convolve(dark[143:158, 30:230].sum(0), np.ones(5) / 5, "valid")
         if tool != "coal":                                              # 목탄은 종이 결 때문에 본디 고르지 않다
             check(f"{tool}: 고른 선에 점이나 마디가 없다", v.max() < 1.35 * v.mean() and v.min() > .6 * v.mean(), f"가장 진한 데 {v.max() / v.mean():.2f}, 옅은 데 {v.min() / v.mean():.2f}")
+        c = blank(r, 2.4, "smooth")
+        before = glance(c).mean()
+        for i, L in enumerate((1, 2, 3, 4, 5, 6)):
+            swell(c, [(20 + 40 * i, 60), (20 + 40 * i + L, 60)], [1, 2, 1], .8, col, r, tool=tool)
+        short = [(1 - glance(c).mean(-1) / before)[50:70, 10 + 40 * i:36 + 40 * i].sum() for i in range(6)]
+        check(f"{tool}: 짧은 선도 긋는다", min(short) > .8 and short[-1] > 1.5 * short[0], f"길이 1에서 {short[0]:.1f}, 6에서 {short[-1]:.1f}")
 
 
 def edges(r):
@@ -200,6 +227,7 @@ def edges(r):
         rub(c, m, .5, r)
         crisp(c, m, col, r, .5)
         wash(c, m, col, r, wet=3, shift=(2, 1))
+        wash(c, ~m, col, r, load=.1, wet=2, keep=[m])
         comb(c, [m])
     for p in away:
         crisp(c, p, col, r, .5)
@@ -207,7 +235,8 @@ def edges(r):
         merge([p], away[4], 3)
         comb(c, [p])
         swipe(c, p[:9], 6, col, r, (.5, .2), (.2, .6))
-        swell(c, p[:9], [1, 3], [.2, .9], col, r)
+        for tool in ("pencil", "aqua"):
+            swell(c, p[:9], [1, 3], [.2, .9], col, r, tool=tool)
     c.flush()
     check("작은 면, 화면 끝, 화면 밖에서 죽지 않는다", np.isfinite(c.C).all(), f"{c.n}획")
     check("잘게 끊어 다시 칠해도 같다", replay(c, *key, scale=1.6))
@@ -218,7 +247,8 @@ def edges(r):
             lay(c, k, disk(130, 110, 60), np.float32(.6), .5, .8, r2, col)
         wash(c, disk(60, 60, 30), col, r2, wet=4)
         swipe(c, [(20, 180), (200, 190)], 9, col, r2, (.7, .2), (.1, .7))
-        swell(c, [(20, 20), (90, 40), (200, 20)], [1, 4, 1], .8, col, r2)
+        for tool in ("pencil", "aqua"):
+            swell(c, [(20, 20), (90, 40), (200, 20)], [1, 4, 1], [.8, .2], col, r2, tool=tool)
         logs.append([(q[1], q[2].tobytes(), q[3:6], repr(q[6])) for q in c.log])
     check("같은 씨앗이면 같은 획", logs[0] == logs[1], f"{len(logs[0])}획")
 

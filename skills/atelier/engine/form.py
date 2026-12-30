@@ -80,8 +80,9 @@ def _prim(i, Q, V, dx, dy, dz, cap):
 
 
 @_in
-def _dist(x, y, z, Q, V, idx, n):
-    """(가장 가까운 겉면까지의 거리, 그 이름 번호). idx[:n]: 볼 덩어리. 이름이 같으면 차례로 붙이고 깎으며, 다르면 가까운 쪽"""
+def _dist(x, y, z, Q, V, idx, n, wide=False):
+    """(가장 가까운 겉면까지의 거리, 그 이름 번호). idx[:n]: 볼 덩어리. 이름이 같으면 차례로 붙이고 깎으며, 다르면 가까운 쪽
+    wide: 납작한 타원체의 어림 거리는 멀수록 참보다 짧다. 반그늘처럼 먼 거리를 믿어야 할 때 감싸는 공까지의 거리보다 짧지 않게 한다"""
     best, who, cur, d = 1e9, -1., -1., 1e9
     for j in range(n):
         i = idx[j]
@@ -90,11 +91,13 @@ def _dist(x, y, z, Q, V, idx, n):
                 best, who = d, cur
             cur, d = Q[i, 0], 1e9
         dx, dy, dz, k = x - Q[i, 4], y - Q[i, 5], z - Q[i, 6], Q[i, 3]
-        far = math.sqrt(dx * dx + dy * dy + dz * dz) - Q[i, 7]
-        far *= Q[i, 22] if far > 0 else 1.
+        ball = math.sqrt(dx * dx + dy * dy + dz * dz) - Q[i, 7]
+        far = ball * (Q[i, 22] if ball > 0 else 1.)
         cap = min(d + k, best + 2 * Q[i, 21]) if Q[i, 2] > 0 else k - d if d < best + 2 * Q[i, 21] else -1e9
         if far < cap:                                   # 답을 바꾸지 못할 만큼 먼 덩어리는 건너뛴다
             e = _prim(i, Q, V, dx, dy, dz, cap)
+            if wide:
+                e = max(e, ball)
             if Q[i, 2] > 0:
                 d = min(d, e) - max(k - abs(d - e), 0.) ** 2 / (4 * k)
             else:
@@ -187,9 +190,7 @@ def _ray(y0, e, soft, own, N, P, px, Q, V, out):
         if a[0] > b[0]:
             continue
         R = math.sqrt((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2 + (b[2] - a[2]) ** 2) / 2
-        n, _, far = _pick((a + b) / 2, e, R, soft, Q, idx)
-        if n == 1 and Q[idx[0], 1] in (ELL, BOX):       # 볼록한 덩어리 하나는 저를 가리지 않는다(바닥, 벽)
-            continue
+        n, _, far = _pick((a + b) / 2, e, R, soft / math.sqrt(1 - soft * soft) if soft < 1 else 1e9, Q, idx)     # 반그늘을 바꿀 수 있는 것은 빠짐없이. 빠지면 칸마다 계단이 진다
         for y in range(y0, y1):
             for x in range(x0, x1):
                 if not own[y, x] or N[y, x, 0] * e[0] + N[y, x, 1] * e[1] + N[y, x, 2] * e[2] <= 0:
@@ -199,7 +200,7 @@ def _ray(y0, e, soft, own, N, P, px, Q, V, out):
                 for c in range(3):
                     p[c] = P[y, x, c] + N[y, x, c] * h
                 for _ in range(200):
-                    d = _dist(p[0] + e[0] * t, p[1] + e[1] * t, p[2] + e[2] * t, Q, V, idx, n)[0]
+                    d = _dist(p[0] + e[0] * t, p[1] + e[1] * t, p[2] + e[2] * t, Q, V, idx, n, True)[0]
                     v = min(v, d / (soft * t))
                     t += max(d * .95, .5 * h + .01 * t)
                     if v <= 0 or t > far:
@@ -207,25 +208,42 @@ def _ray(y0, e, soft, own, N, P, px, Q, V, out):
                 out[y, x] = _ease(v)
 
 
+@_in
+def _rise(n, e, E):
+    """겉면(법선 n, 시선 E)에서 e 쪽 빛이 떠오르는 기울기. 음수면 등진 면"""
+    return (n[0] * e[0] + n[1] * e[1] + n[2] * e[2]) / max(-n[0] * E[0] - n[1] * E[1] - n[2] * E[2], .01)
+
+
 @_jit
-def _sweep(y0, ex, ey, ez, soft, far, I, h, out):
-    """높이 지도 h(단위) 위로 빛을 far까지 쏘아, 솟은 데에 막힌 만큼 out을 줄인다. (ex, ey): 화면에서 빛 쪽, ez: 보는 이 쪽"""
+def _sweep(y0, e, ex, ey, ez, soft, far, I, h, B, E, out):
+    """높이 지도 h(단위) 위로 빛을 far까지 쏘아, 솟은 데에 막힌 만큼 out을 줄인다. (ex, ey): 화면에서 빛 쪽, ez: 보는 이 쪽, I: 이름 번호(부풀린 것은 음수)
+    부풀린 것은 화면과 나란한 판에 놓여 있다. 뒤에서 오는 빛이 판 밑으로 빠지면 더는 막히지 않는다.
+    빚은 것의 높이는 제 겉면(B: 주름 잡기 전의 법선, E: 시선)에서 솟은 만큼이다. 겉면끼리 가리는 것은 _ray가 보았으니 여기서는 제 주름과 앞에 얹은 것만 본다"""
     H, W = h.shape
     top, L = h.max(), math.hypot(ex, ey) + 1e-9
     for y in range(y0, min(y0 + STEP, H)):
         for x in range(W):
-            if I[y, x] == 0:
+            me, v, s = I[y, x], 1., 1.5
+            up = _rise(B[y, x], e, E[y, x]) if me > 0 else ez
+            if me == 0 or me > 0 and up <= 0:
                 continue
-            v, s = 1., 1.5
+            k = 1 + up / L * s                          # 제 겉면에서 떠 있는 높이. 굽은 면에서는 가면서 기울기가 달라지지만 낮아지지는 않는다
             while v > 0 and s < far:
                 p, q, g = y + ey / L * s, x + ex / L * s, h[y, x] + 1 + ez / L * s
                 i, j = int(p), int(q)
-                if p < 0 or q < 0 or i > H - 2 or j > W - 2 or g > top:
+                if p < 0 or q < 0 or i > H - 2 or j > W - 2 or (g > top or g < 0) and (me < 0 or h[y, x] + k > top):
                     break
                 p, q = p - i, q - j
                 z = (1 - p) * ((1 - q) * h[i, j] + q * h[i, j + 1]) + p * ((1 - q) * h[i + 1, j] + q * h[i + 1, j + 1])
-                v = min(v, max((g - z) * L * L / (soft * s), s / far))      # 빛줄기에서 떨어진 각도. far 가까이의 것은 덜 막는다
-                s += 1 + s * (.04 + 6 / far)
+                lo, hi = min(I[i, j], I[i, j + 1], I[i + 1, j], I[i + 1, j + 1]), max(I[i, j], I[i, j + 1], I[i + 1, j], I[i + 1, j + 1])
+                gap, w = 1e9, soft
+                if lo == me and hi == me and me > 0:    # 광원이 제 겉면의 지평선에 걸리면 남은 만큼만 가린다
+                    gap, w, up = h[y, x] + k - z, min(soft, k * L * L / s), max(_rise(B[i, j], e, E[i, j]), 0.)
+                elif lo < 0 < g or me < 0 and ez >= 0:
+                    gap = g - z
+                v = min(v, max(gap * L * L / (w * s), s / far))      # 빛줄기에서 떨어진 각도. far 가까이의 것은 덜 막는다
+                go = 1 + s * (.04 + 6 / far)
+                s, k = s + go, k + up / L * go
             out[y, x] *= _ease(v)
 
 
@@ -343,7 +361,7 @@ class Clay:
             Q = np.c_[Q, [Q[Q[:, 0] == q[0], 3].max() for q in Q], [q[17:20].min() / q[7] if q[1] == ELL else 1 for q in Q]]
             v.clay = Q, np.array(s.segs or [[0.] * 18], float)
             _bands(_march, len(E), v.cam.eye, E, v.cam.F, v.reach, *v.clay, v.id, v.n, v.p, v.open)
-            v.own = v.id > 0
+            v.own, v.bare = v.id > 0, v.n.copy()
         return v
 
 
@@ -359,6 +377,7 @@ class View:
         h, w = int(c.h), int(c.w)
         s.names, s.id, s.clay, s.own = [], np.zeros((h, w), np.int32), None, np.zeros((h, w), bool)
         s.n, s.p = np.zeros((2, h, w, 3), np.float32)
+        s.bare = s.n                                    # 주름을 잡기 전의 빚은 면
         s.h, s.open = np.zeros((h, w), np.float32), np.ones((h, w), np.float32)
         s.reach = .05 * max(h, w)                       # 구석의 그늘이 번지는 거리(단위)
         s.ray = c.f + ((np.arange(w) + .5 - c.cx) / c.F)[None, :, None] * c.r - ((np.arange(h) + .5 - c.cy) / c.F)[:, None, None] * c.u   # 화소마다의 시선
@@ -461,13 +480,13 @@ class View:
     def _shine(s, dirs, soft, far, solid):
         """그 방향들에서 오는 빛을 (면이 보는 정도의 합, 그 가운데 막히지 않고 닿는 몫)"""
         c, (key, got) = s.cam, np.zeros((2, *s.id.shape), np.float32)
-        px = (np.linalg.norm(s.p - c.eye, axis=-1) / c.F).astype(np.float32)
+        px, I = (np.linalg.norm(s.p - c.eye, axis=-1) / c.F).astype(np.float32), np.where(s.own, s.id, -s.id)
         for e in dirs:
             v, q = np.ones(s.id.shape, np.float32), np.maximum(s.n @ e, 0).astype(np.float32)
             if solid:
                 _bands(_ray, len(v), e, soft, s.own, s.n, s.p, px, *s.clay, v)
             if s.h.any():
-                _bands(_sweep, len(v), e @ c.r, -(e @ c.u), -(e @ c.f), soft, far, s.id, s.h, v)
+                _bands(_sweep, len(v), e, e @ c.r, -(e @ c.u), -(e @ c.f), soft, far, I, s.h, s.bare, s.ray, v)
             key += q
             got += q * v
         return key, got / np.maximum(key, 1e-6)

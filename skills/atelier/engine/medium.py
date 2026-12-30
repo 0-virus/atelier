@@ -4,7 +4,7 @@
 그림의 인상을 정하는 것(색, 결의 방향, 힘을 모을 자리, 짙은 쪽)은 늘 부르는 쪽이 정한다. 여기 있는 기본값은 재료의 성질뿐이다."""
 from hand import *
 
-__all__ = ["MEDIA", "lay", "rub", "comb", "merge", "crisp", "wash", "swipe", "swell"]
+__all__ = ["MEDIA", "lay", "rub", "comb", "extend", "merge", "crisp", "wash", "swipe", "swell"]
 
 # w 겹마다의 폭(큰 붓에서 작은 붓으로) / reach 획의 길이(= reach * w ** .6) / n 한 줌에 긋는 획 수 / gap 그 간격(폭에 대한 비) / sway 손목의 흔들림(라디안)
 # turn 겹마다 결에서 돌리는 각 / tol 봐주는 어긋남(밝기 0~1) / delta 목표가 이만큼 달라지는 데서 획을 끊는다 / vary 획마다의 색 차이
@@ -235,12 +235,23 @@ def comb(c, guides):
     return np.arctan2(f[..., 1], f[..., 0]) / 2
 
 
+def extend(a, m):
+    """지도 a(밝기, 색, 결)에서 면 m 안의 값을 밖으로 이어 늘인다: 면 밖에는 가장 가까운 안쪽 화소의 값이 온다. 뒤의 면을 앞의 것 밑까지 넓혀 칠할 때 쓴다"""
+    a, m = np.asarray(a), np.asarray(m, bool)
+    if a.ndim < 2 or not m.any():
+        return a
+    near = cv2.distanceTransformWithLabels(np.uint8(~m), cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)[1]        # 화소마다 가장 가까운 안쪽 화소의 번호
+    to = np.zeros(near.max() + 1, np.int64)
+    to[near[m]] = np.flatnonzero(m)
+    return a.reshape(-1, *a.shape[2:])[to[near]]
+
+
 _ismask = lambda s: isinstance(s, np.ndarray) and s.ndim == 2 and s.shape[1] > 2
 _list = lambda s: [s] if _ismask(s) or len(s) and np.ndim(s[0]) == 1 else list(s)        # 모양 하나든 목록이든 목록으로
 
 
 def _rims(add, cut=(), grow=0.):
-    """모양들을 합치고 cut을 뺀 뒤 grow만큼 넓힌(음수면 줄인) 매끈한 바깥선들과 구멍들. 단위보다 촘촘한 판에서 다룬다"""
+    """모양들을 합치고 cut을 뺀 뒤 grow만큼 넓힌(음수면 줄인) 매끈한 [(바깥선, 그 안의 구멍들), …]. 구멍 속의 섬은 따로 선다. 단위보다 촘촘한 판에서 다룬다"""
     box = []
     for p in _list(add):
         if _ismask(p):                                                    # 화면 끝에 닿은 면은 종이 밖까지 늘인다
@@ -249,7 +260,7 @@ def _rims(add, cut=(), grow=0.):
         else:
             box += list(zip(np.min(p, 0), np.max(p, 0)))
     if not box or not np.ptp(box, 1).any():
-        return [], []
+        return []
     box = np.array(box, float).reshape(-1, 2, 2)
     lo, hi = np.floor(box[..., 0].min(0)) - 3 - max(grow, 0), np.ceil(box[..., 1].max(0)) + 3 + max(grow, 0)
     k = 4 if (hi - lo).max() < 600 else 2 if (hi - lo).max() < 1600 else 1
@@ -266,26 +277,45 @@ def _rims(add, cut=(), grow=0.):
                 cv2.fillPoly(z, [np.round((np.asarray(p, float) - lo) * k * 16 - 8).astype(np.int32)], 1, shift=4)
     a = ms[0] & (1 - ms[1])
     cs, tree = cv2.findContours((_dist(a) > -grow * k).astype(np.uint8), cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
-    out = ([], [])
-    for i in sorted(range(len(cs)), key=lambda i: -len(cs[i])):
+    out = {}
+    for i in sorted(range(len(cs)), key=lambda i: (tree[0][i][3] >= 0, -len(cs[i]))):       # 바깥선이 먼저, 그 안에서는 큰 것부터
         q = cs[i][:, 0].astype(float)
         if len(q) >= 8:
             n = min(stair, len(q) // 8)
             q = np.vstack([q[-n:], q, q[:n]])
             q = np.stack([np.convolve(x, np.ones(2 * n + 1) / (2 * n + 1), "valid") for x in q.T], 1)
-            out[int(tree[0][i][3] >= 0)].append((q[::k] + .5) / k + lo)
-    return out
+            q, up = (q[::k] + .5) / k + lo, tree[0][i][3]
+            if up < 0:
+                out[i] = q, []
+            elif up in out:
+                out[up][1].append(q)
+    return list(out.values())
 
 
 def merge(shapes, cut=(), grow=0.):
     """모양(다각형 또는 마스크)들을 합치고 cut을 뺀 매끈한 바깥선들. 큰 것부터. grow: 그만큼 넓힌다(음수면 줄인다)"""
-    return _rims(shapes, cut, grow)[0]
+    return [P for P, _ in _rims(shapes, cut, grow)]
+
+
+def _join(P, holes):
+    """구멍 뚫린 면을 다각형 하나로: 가까운 구멍부터 실금으로 잇는다. 오가며 두 번 지나간 실금은 채우면 지워진다"""
+    few, new, best = lambda q: q[::len(q) // 800 + 1], P, {i: (np.inf,) for i in range(len(holes))}
+    while best:
+        for i in best:                                                    # 구멍마다 (거리, 이을 자리, 구멍의 몇째 점)
+            a, b = few(new), few(holes[i])
+            d = np.abs(a @ [[1], [1j]] - (b @ [1, 1j])[None])
+            j, k = np.unravel_index(d.argmin(), d.shape)
+            best[i] = min(best[i], (d[j, k], *a[j], int(k) * (len(holes[i]) // 800 + 1)))
+        i = min(best, key=best.get)
+        _, x, y, k = best.pop(i)
+        new, j = np.roll(holes[i], -k, 0), int(np.flatnonzero((P == (x, y)).all(1))[0])
+        P = np.vstack([P[:j + 1], new, new[:1], P[j:]])
+    return P
 
 
 def crisp(c, shape, col, r, ang, w=8., vary=.02, **kw):
     """과슈의 납작하고 또렷한 면 하나: 안쪽을 ang 방향의 붓질로 메우고, 가장자리를 가는 붓으로 한 바퀴 따라 긋는다. 칠한 자리의 마스크를 돌려준다"""
-    outs, holes = _rims(shape)
-    m = poly(c, *outs) & ~poly(c, *holes)
+    m = np.logical_or.reduce([poly(c)] + [poly(c, P) & ~poly(c, *H) for P, H in _rims(shape)])
     if not m.any():
         return m
     D = _dist(m)
@@ -300,7 +330,8 @@ def crisp(c, shape, col, r, ang, w=8., vary=.02, **kw):
                 k = tint()
                 c.stroke("gouache", q[[0, len(q) // 2, -1]], w * r.uniform(.92, 1.08), k, k * .95, **kw)
     for e in (.52 * w, 2.) if w > 5 else (min(.52 * w, 2.),):             # 넓은 붓이 남긴 틈을 메우고, 끝은 가는 붓으로 세운다
-        for q in sum(_rims(shape, grow=-e / 2), []):
+        rims = _rims(shape, grow=-e / 2)
+        for q in [P for P, _ in rims] + [h for _, H in rims for h in H]:
             c.stroke("gouache", np.vstack([q, q[:1]]), e, tint(), **{**kw, "press": "even", "spread": 1., "depth": .8, "cover": 2.2})
     return m
 
@@ -309,8 +340,7 @@ def wash(c, shape, col, r, col2=None, load=.5, wet=0., inside=None, keep=(), shi
     """수채와 먹의 물칠 한 번. 획 수를 돌려준다. shape: 다각형이나 마스크, 또는 그 목록(합쳐서 칠한다). load 농도, wet 가장자리가 풀리는 폭
     inside: 이 모양 밖으로는 나가지 않는다(가장자리가 딱 떨어진다). keep: 종이로 남길 모양들. bloom: 젖은 동안 떨군 색의 양(0이면 고른 물칠)
     shift=(dx, dy): 칠을 그쪽으로 밀어 반대쪽을 그만큼 비운다. 민 쪽은 모양을 따라 또렷하고 비운 쪽은 wet만큼 풀린다(둥근 그늘, 접힌 데의 한쪽)"""
-    n0, kw = c.n, {**dict(pool=.12, grain=.1, edge=.3, rough=.8), **kw}
-    far, (outs, holes) = 2 * (c.w + c.h), _rims(shape)
+    n0, far, kw = c.n, 2 * (c.w + c.h), {**dict(pool=.12, grain=.1, edge=.3, rough=.8), **kw}
 
     def only(q):
         """q의 바깥을 다 덮는 열쇠 구멍 모양. resist에 넣으면 물감이 q 안에만 남는다"""
@@ -318,18 +348,20 @@ def wash(c, shape, col, r, col2=None, load=.5, wet=0., inside=None, keep=(), shi
         a = (-far, q[0, 1])
         return np.vstack([[a], q, q[:1], [a, (-far, -far), (far, -far), (far, far), (-far, far), a]])
 
-    isles, gaps = ([None], []) if inside is None and shift is None else _rims(shape if inside is None else inside)
-    gaps = holes + gaps + merge(keep)
-    for P in outs:
-        if shift is not None:
+    isles = [(None, [])] if inside is None and shift is None else _rims(shape if inside is None else inside)
+    keep = [_join(*q) for q in _rims(keep)]
+    for P, H in _rims(shape):
+        if shift is None:
+            P, H = _join(P, H), []                                        # 구멍의 가장자리도 바깥 가장자리처럼 풀린다
+        else:
             v, g = np.array(shift, float), 1.3 * wet
             P = merge(P, grow=g)[0] + v / (np.hypot(*v) + 1e-9) * (max(np.hypot(*v), g) + g)
-        for z in isles:
+        for z, Z in isles:
             m = poly(c, P) & (True if z is None else poly(c, z))
             s, D = math.sqrt(m.sum()), _dist(m)
             if D.max() < .15 * wet + .4:                                  # 번지는 폭보다 훨씬 작은 부스러기는 건너뛴다(칠하면 얼룩만 남는다)
                 continue
-            o = {"load": load, "wet": wet, "resist": gaps + ([] if z is None else [only(z)]), **kw}
+            o = {"load": load, "wet": wet, "resist": H + Z + keep + ([] if z is None else [only(z)]), **kw}
             w, p = float(np.clip(s / 4, 6, 60)), np.argwhere(D > .3 * D.max())
             c.stroke("area", P, w, col, col2, **o)
             for y, x in p[r.integers(len(p), size=int(np.clip(s / 28, 2, 7)) if bloom > 0 else 0)]:        # 젖은 동안 떨군 얼룩. 크기가 저마다 다르고 면 안에서 풀린다
@@ -343,6 +375,8 @@ def wash(c, shape, col, r, col2=None, load=.5, wet=0., inside=None, keep=(), shi
 def _axis(pts, *vals):
     """고르게 나눈 가운데 선과 옆 방향, 그리고 선을 따라간 값들(수 하나 또는 목록)"""
     C = np.c_[path(pts, 1.5)]
+    if len(C) < 4:                                                        # 짧은 선은 더 촘촘히 나눈다
+        C = np.c_[path(pts, max(np.hypot(*np.diff(C, axis=0).T).sum() / 8, 1e-6))]
     d, t = np.gradient(C, axis=0), np.linspace(0, 1, len(C))
     d /= np.linalg.norm(d, axis=1)[:, None] + 1e-9
     return (C, _side(d), *(np.interp(t, np.linspace(0, 1, np.size(v)), np.atleast_1d(v)) for v in vals))
@@ -374,9 +408,12 @@ def swipe(c, pts, half, col, r, tone, dry, lane=4., run=.7, ends=.12, mask=None,
 
 
 def swell(c, pts, w, f, col, r, tool="pencil", touch=.85, amp=.003, mask=None, **kw):
-    """힘이 변하는 선: 폭 w와 진하기 f(0~1)를 선을 따라간 목록으로 준다. 연필, 목탄, 파스텔의 선과 세필(tool="pen", 색은 먹). amp 손떨림, mask: 이 안에서만
+    """힘이 변하는 선: 폭 w와 진하기 f(0~1)를 선을 따라간 목록으로 준다. 연필, 목탄, 파스텔의 선과 세필(먹 tool="pen", 수채 "aqua", 유화 "round"). amp 손떨림, mask: 이 안에서만
     토막을 잇지 않는다. 끝까지 이어진 가닥들을 벌리고 모아 굵기를, 진한 구간에만 가닥을 더 얹어 진하기를 만든다"""
-    C, nr, W, f = _axis(wob(cr(pts, 6, False) if len(pts) > 2 else pts, amp, r, 1), w, _amount(c, col, f))
+    pts = wob(cr(pts, 6, False) if len(pts) > 2 else pts, amp, r, 1)
+    if tool in WATER:
+        return _wetline(c, pts, w, f, col, mask, kw)
+    C, nr, W, f = _axis(pts, w, _amount(c, col, f))
     th, o = max(float(np.clip(W.min(), .2 * W.max(), .4 * W.max())), 1.5 / c.k), {**TOOL[tool], **kw}
     n = max(int(math.ceil(1.2 * W.max() / th)), 3)
     F = -np.log(1 - f) / (1 + (n * th / np.maximum(W, th) - 1) * (1 - f))              # 겹치면 더해지는 양. 가는 데서는 가닥이 포개지므로 덜어 준다
@@ -389,6 +426,19 @@ def swell(c, pts, w, f, col, r, tool="pencil", touch=.85, amp=.003, mask=None, *
             on = np.r_[False, (F >= (a + (b - a) * x if k else 0)) & (mask is None or at(mask, *q.T)), False]
             e = np.flatnonzero(on[1:] != on[:-1])
             for i, j in zip(e[::2], e[1::2]):
-                if j - i > 3 and b - a > .01:
+                if j - i > (3 if k else 1) and b - a > .01:                            # 얹는 가닥의 부스러기만 버린다. 바탕 가닥은 짧아도 긋는다
                     c.stroke(tool, np.vstack([q[i:j - 1:4], q[j - 1:j]]), th, col, **{
                         "flow": float(_flow(1 - math.exp(a - b), o, th, c.k)), "press": "taper" if k else "even", **kw})
+
+
+def _wetline(c, pts, w, f, col, mask, kw):
+    """수채의 선. 젖은 한 겹이라 가닥을 포개지 않고 폭이 변하는 면 하나로 긋는다. 더 진한 구간에는 진한 만큼 넓은 면을 겹친다"""
+    dark = float(np.clip(np.mean(col), .002, .98))                                      # 물감은 바탕에 곱해진다: 눈에 고른 진하기를 농도로 바꾼다
+    C, _, W, f = _axis(pts, w, 3 * np.log(1 + (np.cbrt(dark) - 1) * np.clip(f, 0, 1)) / math.log(dark))
+    step = np.r_[0, np.linspace(f.min(), f.max(), 2 + int(np.ptp(f) / .3))]
+    for a, b in zip(step, step[1:]):
+        if b - a > .01:
+            h = np.maximum(W, 1 / c.k) / 2 * np.clip((f - a) / (b - a), 0, 1) * (mask is None or at(mask, *C.T))
+            for q in _rims([tube(C[i:i + 2], h[i:i + 2], 1) for i in np.flatnonzero(np.minimum(h[1:], h[:-1]) > .2 / c.k)]):
+                c.stroke("area", _join(*q), max(W.max(), 1.), col, **{**dict(
+                    load=float(b - a), pool=.12, grain=.1, edge=0. if a else .3, rough=min(.15 * W.mean(), .8), dir=math.atan2(*(C[-1] - C[0])[::-1])), **kw})
