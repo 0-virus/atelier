@@ -1,8 +1,8 @@
 # 화실 (atelier)
 
-획 하나하나의 좌표, 폭, 색, 도구를 정해 그림을 그리는 에이전트 스킬입니다. 이미지 생성 모델을 쓰지 않습니다. 유화, 수채화, 과슈, 먹, 연필·펜·목탄 크로키, 파스텔을 다룹니다. 원하면 그린 과정을 영상 두 편(캔버스만 담은 것, 해설을 붙인 것)으로 남깁니다.
+획 하나하나의 좌표, 폭, 색, 도구를 정해 그림을 그리는 에이전트 스킬입니다. 이미지 생성 모델을 쓰지 않습니다. 유화, 수채화, 과슈, 먹, 연필·펜·목탄 크로키, 파스텔을 다루며, 재료마다 칠하는 방식이 다릅니다. 사람과 물건은 3D로 자리와 빛을 먼저 읽고 그립니다. 원하면 그린 과정을 영상 두 편(캔버스만 담은 것, 해설을 붙인 것)으로 남깁니다.
 
-An agent skill that paints stroke by stroke with its own brush engine and no image-generation model: oil, watercolor, gouache, ink, pencil, charcoal and pastel. It can also film the process from the recorded strokes. The skill's instructions are written in Korean.
+An agent skill that paints stroke by stroke with its own brush engine and no image-generation model: oil, watercolor, gouache, ink, pencil, charcoal and pastel, each with its own way of building up strokes. Figures and objects are blocked in 3D first to read placement and light. It can also film the process from the recorded strokes. The skill's instructions are written in Korean.
 
 ## 설치
 

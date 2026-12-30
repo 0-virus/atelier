@@ -1,5 +1,5 @@
 """손: 선을 긋고, 면을 채우고, 붓 갈 자리를 정하는 도우미. 마스크는 캔버스 단위 크기(h x w)의 bool 배열이다.
-인물 뼈대, 기본 입체, 카메라, 채색 전 검사(figure.py)도 여기서 함께 불러온다."""
+인물 뼈대, 기본 입체, 카메라, 채색 전 검사(figure.py), 덩어리와 빛(form.py), 재료별 칠하기(medium.py)도 여기서 함께 불러온다."""
 from atelier import *
 from figure import *
 
@@ -187,3 +187,7 @@ def sheet(cs, path="work/sketches.jpg", width=1000, gap=28):
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_bytes(cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes())
     return p
+
+
+from form import *                                      # 덩어리와 빛
+from medium import *                                    # 재료별 칠하기. 이 파일의 도우미를 쓰므로 맨 끝에서 불러온다
