@@ -38,6 +38,9 @@ def replay(c, *a, **k):
     c.flush()
     b = Canvas(*a, **k)
     for rec in c.log:
+        if rec[0] == "dry":
+            b.dry(rec[1])
+            continue
         p = b.prepare(rec)
         cut = [0, p["n"] // 3, p["n"] // 2, p["n"]]
         for i, j in zip(cut, cut[1:]):
@@ -48,7 +51,7 @@ def replay(c, *a, **k):
 def fills(r):
     """1. 목표까지 채우기: 재료마다, 지도마다"""
     m = disk(130, 110, 70) & ~disk(158, 88, 16)                          # 가운데에 구멍이 있는 원
-    maps = dict(기울기=(xx - 60) / 140, 원=np.clip(np.hypot(xx - 110, yy - 95) / 95, 0, 1), 띠=.5 + .42 * np.sin(xx / 13 + yy / 40))
+    maps = dict(원=np.clip(np.hypot(xx - 110, yy - 95) / 95, 0, 1), 띠=.5 + .42 * np.sin(xx / 13 + yy / 40))
     for kind, o in MEDIA.items():
         rows, W = [], np.atleast_1d(o["w"])[-3:]
         one = kind in ("coal", "pencil", "eraser")                       # 한 가지 색으로 칠하는 재료
@@ -146,6 +149,26 @@ def flats(r):
     check("과슈: 면이 비지 않고 밖으로 새지 않는다", full[D > 1.5].min() > .65 and full[D > 1.5].mean() > .97 and full[D < -1.5].max() < .1, f"가장 옅은 데 {full[D > 1.5].min():.2f}, 밖 {full[D < -1.5].max():.2f}")
     m = crisp(c, poly(c, A) & ~poly(c, hole), col, r, 0.)
     check("과슈: 구멍은 비운다", not (m & poly(c, ring(160, 100, 12))).any() and m.sum() > 13000)
+    c, thin = blank(r, 2.4), []
+    for i, R in enumerate((2, 4, 5.5, 6, 7, 8)):
+        crisp(c, ring(20 + 40 * i, 30, R), col, r, r.uniform(0, np.pi))
+    c.flush()
+    Y, X = (np.mgrid[:c.C.shape[0], :c.C.shape[1]] + .5) / c.k
+    for i, R in enumerate((2, 4, 5.5, 6, 7, 8)):                          # 화소마다 본다
+        q = c.C[np.hypot(X - 20 - 40 * i, Y - 30) < R - 1]
+        thin.append(float((((q - c.ground) * (col - c.ground)).sum(-1) / ((col - c.ground) ** 2).sum()).min()))
+    check("과슈: 작은 원이 한가운데까지 찬다", min(thin) > .75, f"가장 옅은 데 {min(thin):.2f}")
+    m, T, K = disk(130, 110, 95), np.clip((xx - 40) / 180, 0, 1), np.linspace(.05, .8, 4)[:, None] * r.uniform(.6, 1, 3)
+    T[_dist(m) < 1.5], c = 0, blank(r)                                    # 윤곽의 잡티와 부스러기
+    for x, y in spots(m, 26, r):
+        T[disk(x, y, r.uniform(.7, 1.6))] = r.random()
+    out = planes(c, m, T, K, (.25, .5, .75), r, r.uniform(0, np.pi))
+    now, x = glance(c), np.array([85 - 22.5, 107.5, 152.5, 197.5])
+    miss = max(np.abs(now[95:125, int(a) - 6:int(a) + 6].mean((0, 1)) / k - 1).max() for a, k in zip(x, K))
+    bits = [cv2.connectedComponents(np.uint8(z))[0] - 1 for q in out for z in (q, m & ~q)]
+    line = [float(np.median(xx[110][np.flatnonzero(np.diff(out[i][110].astype(int)))[-1 if i < 2 else 0]])) for i in (0, 1, 3)]
+    check("과슈: 명암 면이 문턱에서 나뉘고 제 색이 난다", miss < .06 and np.abs(np.array(line) - (85, 130, 175)).max() < 6, f"색의 어긋남 {miss:.1%}, 경계 {', '.join(f'{v:.0f}' for v in line)}(식으로 85, 130, 175)")
+    check("과슈: 부스러기와 윤곽의 잡티를 버린다", max(bits) == 1, f"면마다 조각 {bits}")
     c = blank(r)
     before = glance(c)
     wash(c, A, col, r, load=.8, wet=10, shift=(24, 0), keep=[hole])
@@ -155,6 +178,15 @@ def flats(r):
     row = dark[108:113].mean(0)
     step = lambda v: float(np.abs(np.diff(v)).max() / np.ptp(v))         # 1이면 한 단위 안에 뚝 끊긴다
     check("물칠: 민 쪽은 또렷하고 반대쪽은 풀린다", row[53:62].max() < .1 * row.max() and step(row[195:]) > .4 and step(row[45:130]) < .16, f"{step(row[195:]):.2f} / {step(row[45:130]):.2f}")
+    c, cut = blank(r), []
+    for _ in range(6):                                                    # 칠이 끝나는 자리(바로 옆은 그대로인 화소)의 진하기. 번진 물이 판 끝에서 잘리면 크다
+        c.flush()
+        a = c.C.copy()
+        wash(c, ring(130, 110, 40), col, r, load=.8, wet=25, bloom=0, pool=0, grain=0)
+        c.flush()
+        v = 1 - (c.C / a).mean(-1)
+        cut.append(float(v[(v > 0) & (cv2.erode(v, np.ones((3, 3), np.uint8)) == 0)].max()))
+    check("물칠: 크게 번져도 곧은 선으로 잘리지 않는다", max(cut) < .05, f"끝의 진하기 {max(cut):.3f}")
     c = blank(r)
     wash(c, [ring(100, 110, 40), ring(150, 110, 40)], col, r, load=.8, bloom=0, pool=0, grain=0)
     v = glance(c).mean(-1)
@@ -169,6 +201,7 @@ def flats(r):
     m = crisp(c, isle | ~disk(130, 110, 70), col, r, 0.)
     check("과슈: 구멍 속의 섬도 칠한다", m[110, 130] and m[5, 5] and not m[110, 185])
     c = blank(r)
+    before = glance(c)
     wash(c, disk(130, 110, 80) & ~disk(130, 110, 40), col, r, load=.8, wet=8, bloom=0)
     dark = 1 - glance(c).mean(-1) / before.mean(-1)
     far = np.hypot(xx - 130, yy - 110)
@@ -203,6 +236,11 @@ def lines(r):
         v = np.convolve(dark[143:158, 30:230].sum(0), np.ones(5) / 5, "valid")
         if tool != "coal":                                              # 목탄은 종이 결 때문에 본디 고르지 않다
             check(f"{tool}: 고른 선에 점이나 마디가 없다", v.max() < 1.35 * v.mean() and v.min() > .6 * v.mean(), f"가장 진한 데 {v.max() / v.mean():.2f}, 옅은 데 {v.min() / v.mean():.2f}")
+        if tool == "aqua":
+            wash(c, box, col, r, load=1.5, bloom=0)
+            deep = glance(c)
+            swell(c, [(30, 110), (230, 120)], [2, 6, 2], [.4, 1, .4], col, r, tool=tool)
+            check("aqua: 짙은 담묵 위에서도 밝아지지 않는다", (glance(c) <= deep + 1e-6).all() and (glance(c) < .8 * deep)[box].any())
         c = blank(r, 2.4, "smooth")
         before = glance(c).mean()
         for i, L in enumerate((1, 2, 3, 4, 5, 6)):
@@ -226,6 +264,7 @@ def edges(r):
     for m in tiny[1:]:
         rub(c, m, .5, r)
         crisp(c, m, col, r, .5)
+        planes(c, m, xx / w, [col, (.5, .5, .5)], [.5], r, .5)
         wash(c, m, col, r, wet=3, shift=(2, 1))
         wash(c, ~m, col, r, load=.1, wet=2, keep=[m])
         comb(c, [m])

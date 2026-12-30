@@ -249,6 +249,17 @@ def run():
     n0 = v.n.copy()
     v.fold("a", [(100, 100), (300, 140)], [6, 12], [.2, 1, .4]).fold("b", [(900, 900)], 9, 1).fold("b", [(250, 60)], 8, .5)
     check("주름은 그 이름 안에만 잡힌다", np.array_equal(v.n[~strip & (yy > 90)], n0[~strip & (yy > 90)]) and not np.array_equal(v.n[strip], n0[strip]))
+    v = Clay().tube("a", [(-40, 30, 10), (0, 5, 20), (35, -20, 5)], [8, 6, 9]).look(View(Sheet).cam)
+    m, bits, L = v.mask("a"), [], ((-.5, .8, .4), 3, (0, 1, 0), .3)
+    for d in sun:                                                                   # 문턱으로 자른 어두운 면에 1~3화소짜리 점이 몇 개나 생기나
+        lit = v.light(d * [1, 1, np.sign(d[2])], 1.5, (0, 1, 0), .3).lit
+        bits += [(cv2.connectedComponentsWithStats(np.uint8(m & (lit < t)))[2][1:, 4] <= 3).sum() for t in np.arange(.1, .7, .06)]
+    check("윤곽에 어두운 점이 맺히지 않는다", np.mean(bits) < 1.5, f"문턱마다 평균 {np.mean(bits):.1f}개")
+    a, cloth = v.light(*L).lit, np.abs(xx - 160) + np.abs(yy - 120) < 130
+    b, c = v.dome("b", cloth, 30, behind=["a"]).light(*L), View(Sheet).dome("b", cloth, 30)
+    hem, gap = (cv2.dilate(np.uint8(m), np.ones((13, 13))) > 0) & v.mask("b"), np.abs(a - b.lit)[inner(m)].max()
+    check("앞에 둔 것은 그대로이고, 뒤의 천은 그 밑으로 이어지며 그림자를 받는다", np.array_equal(v.mask("a"), m) and gap < .02 and np.array_equal(v.n[~m], c.n[~m]) and
+          b.hit[hem].min() < .1 and c.light(*L).hit[hem].min() > .9, f"앞의 것의 밝기 차이 {gap:.3f}")
     arm = np.zeros((240, 320), bool)
     arm[100:130] = True
     v = View(Sheet).dome("a", np.ones((240, 320), bool), 20).dome("arm", arm, 30)
@@ -294,6 +305,9 @@ def run():
     total = sum(len(q) for q in s)
     back = Clay().tube("a", [(10, -90, 0), (10, 99, 0)], 12).box("b", (10, 15, 40), (60, 20, 2)).look(cam).seen(ring)
     end = np.ptp(np.vstack(s)[:, 0])
+    two = Clay().tube("a", [(10, -90, 0), (10, 99, 0)], 12).box("b", (32, 15, 4), (18, 90, 18)).look(cam)
+    q, k = np.array([(x, 15, 18) for x in range(8, 40, 2)]), lambda *n: [bool(two.mask("a")[int(y), int(x)]) for p in two.seen(q, *n) for x, y in p[2:-2]]
+    check("선을 고른 이름의 겉면에만 앉힌다", len(k("a")) > 8 and all(k("a")) and not any(k("b")) and 0 < np.mean(k()) < 1)
     check("겉면에 앉힌 고리는 보이는 반쪽만 나온다", len(s) <= 2 and abs(end - 24 / px) < 3 and not back, f"폭 {end:.1f}, 원기둥 {24 / px:.1f}단위")
     return ok
 

@@ -387,12 +387,14 @@ class View:
         return np.isin(s.id, [s.names.index(n) + 1 for n in names]) if names else s.id > 0
 
     # ── 가벼운 길: 윤곽을 부풀리고 주름을 잡는다
-    def dome(s, name, m, r):
+    def dome(s, name, m, r, behind=()):
         """마스크 m을 가장자리에서 r(단위)까지 둥글게 부풀려 지금까지의 것 앞에 놓는다. 폭이 r의 두 배보다 좁으면 통째로 둥글다. 먼 것부터 부른다.
+        behind: 그 앞에 그대로 둘 이름들(천 앞에 온 것). 가려지지 않고 새 면 위에 그림자를 드리운다. m은 그 밑까지 이어서 준다
         몸에 붙는 얇은 것(띠, 앞자락)은 부풀리지 말고 그 가장자리에 fold를 잡는다"""
         ys, xs = np.nonzero(m)
         if not len(xs):
             return s
+        front = s.mask(*np.atleast_1d(behind)) if len(behind) else np.zeros(s.id.shape, bool)
         if name not in s.names:
             s.names.append(name)
         y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
@@ -400,12 +402,16 @@ class View:
         w, c, e = np.s_[y0:y1, x0:x1], s.cam, 2 << j                       # 가장 성긴 격자의 두 칸만큼 여백을 둔다. 화면 끝에서 잘린 면은 밖으로 이어진다
         u = _puff(cv2.copyMakeBorder((m > 0).astype(np.float32), e, e, e, e, cv2.BORDER_REPLICATE)[y0:y1 + 2 * e, x0:x1 + 2 * e], r, j)
         uy, ux = (q[e:-e, e:-e, None] for q in np.gradient(u))
-        m, z = m[w] > 0, np.sqrt(u[e:-e, e:-e])
+        m, z = (m[w] > 0) & ~front[w], np.sqrt(u[e:-e, e:-e])
+        if not m.any():
+            return s
         n = uy * c.u - ux * c.r - 2 * z[..., None] * c.f                   # 높이 z = √u의 기울기
         s.n[w][m] = (n / (np.linalg.norm(n, axis=-1, keepdims=True) + 1e-9))[m]
         s.h[w][m] = s.h[w][m].max() + z[m].max() + z[m]                    # 뻣뻣한 덩어리로 보고, 아래 것의 가장 높은 데에 등을 대고 떠 있게 한다
         s.p[w][m] = (c.eye + s.ray[w] * c.depth(c.target))[m]
         s.id[w][m], s.own[w][m], s.open[w][m] = s.names.index(name) + 1, False, 1
+        if front.any():                                                    # 앞의 것은 새 면의 꼭대기에 제 반두께만큼 떠 있다
+            s.h[front] += max(s.h[w][m].max() + cv2.distanceTransform(np.uint8(front), cv2.DIST_L2, 5).max() - s.h[front].min(), 0)
         return s
 
     def fold(s, where, pts, w, k, lean=0.):
@@ -449,15 +455,17 @@ class View:
         t = t - (t @ c.f)[..., None] * s.ray                               # 시선 쪽 몫은 화면에 보이지 않는다
         return np.arctan2(-(t @ c.u), t @ c.r).astype(np.float32)
 
-    def seen(s, pts):
-        """장면 좌표의 점들을 지나는 선을 빚은 겉면에 앉혀, 보이는 구간들만 캔버스 좌표로 돌려준다(솔기, 무늬, 눈꺼풀, 소맷부리). 하나씩 line이나 c.stroke에 넣는다"""
+    def seen(s, pts, *names):
+        """장면 좌표의 점들을 지나는 선을 빚은 겉면에 앉혀, 보이는 구간들만 캔버스 좌표로 돌려준다(솔기, 무늬, 눈꺼풀, 소맷부리). 하나씩 line이나 c.stroke에 넣는다
+        names: 그 이름의 겉면에만 앉힌다. 안 주면 가장 가까운 겉면이라 맞닿은 옆의 것에 앉기도 한다"""
         C, c = _curve(pts, 12), s.cam
         L, px = np.r_[0, np.cumsum(np.linalg.norm(np.diff(C, axis=0), axis=1))], c.depth(C).mean() / c.F
         t = np.linspace(0, L[-1], int(np.clip(L[-1] / px, 2, 3000)))
         P = np.stack([np.interp(t, L, q) for q in C.T], -1)
         if s.clay:
-            _snap(P, px / 2, *s.clay)
-        xy, z = c.project(P), np.where(s.own, c.depth(s.p), 0).astype(np.float32)
+            Q, V = s.clay
+            _snap(P, px / 2, Q[np.isin(Q[:, 0], [s.names.index(n) for n in names])] if names else Q, V)
+        xy, z = c.project(P), np.where(s.own & s.mask(*names), c.depth(s.p), 0).astype(np.float32)
         ok = np.isfinite(xy).all(1) & (xy >= 0).all(1) & (xy < z.shape[::-1]).all(1)
         x, y = np.where(ok[:, None], xy, 0).astype(int).T
         ok &= c.depth(P) < cv2.dilate(z, np.ones((3, 3), np.uint8))[y, x] + 2 * px
@@ -474,8 +482,16 @@ class View:
         key, hit = s._shine(dirs, max(math.tan(min(2 * half / math.sqrt(num), 1.4)), 1e-3), 1e9, s.own.any())
         sky = s._shine(_cone(-s.cam.f, 1.4, 16), .15, s.reach, False)[1] ** 3 if s.h.any() else 1         # 부풀린 면의 트임: 보는 이 쪽 하늘이 보이는 만큼
         amb = s.mask() * s.open * sky * np.maximum(1 + s.n @ a, 0) / (1 + np.linalg.norm(a))
-        key = np.minimum(key / (dirs @ d).sum(), 1)
-        return SimpleNamespace(key=key, hit=hit, amb=amb.astype(np.float32), lit=np.clip(key * hit * (1 - fill) + amb * fill, 0, 1).astype(np.float32))
+        key, hit, amb = s._rim(np.minimum(key / (dirs @ d).sum(), 1), hit, amb.astype(np.float32))
+        return SimpleNamespace(key=key, hit=hit, amb=amb, lit=np.clip(key * hit * (1 - fill) + amb * fill, 0, 1).astype(np.float32))
+
+    def _rim(s, *maps):
+        """윤곽의 맨 바깥 화소에 같은 이름의 바로 안쪽 값을 잇는다. 둥근 면은 거기서 돌아서므로 윤곽이 화소를 어디서 자르느냐에 따라 값이 튀고, 문턱으로 자르면 점이 된다"""
+        a, k = s.id.astype(np.float32), np.ones((3, 3), np.uint8)
+        edge = cv2.dilate(a, k) != cv2.erode(a, k)
+        near = lambda x: cv2.boxFilter(np.where(edge, 0, x).astype(np.float32), -1, (3, 3), normalize=False)
+        n = near(s.id > 0)
+        return [np.where(edge & (s.id > 0) & (n > 0), near(x) / np.maximum(n, 1), x) for x in maps]
 
     def _shine(s, dirs, soft, far, solid):
         """그 방향들에서 오는 빛을 (면이 보는 정도의 합, 그 가운데 막히지 않고 닿는 몫)"""

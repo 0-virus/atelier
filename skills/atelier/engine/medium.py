@@ -1,10 +1,10 @@
-"""재료별 칠하기: 목표까지 채우기(lay), 문지르기(rub), 결의 방향(comb), 모양 합치기(merge), 과슈의 또렷한 면(crisp), 수채와 먹의 물칠(wash),
+"""재료별 칠하기: 목표까지 채우기(lay), 문지르기(rub), 결의 방향(comb), 모양 합치기(merge), 과슈의 또렷한 면(crisp)과 명암(planes), 수채와 먹의 물칠(wash),
 눕힌 붓의 갈필(swipe), 힘이 변하는 선(swell). 모든 획은 c.stroke로 긋는다.
 마스크와 지도는 캔버스 단위 크기 (h, w) 배열, 결의 방향은 라디안, 진하기는 0(바탕 그대로)~1(그 재료의 가장 진한 상태), 색은 선형 RGB다.
 그림의 인상을 정하는 것(색, 결의 방향, 힘을 모을 자리, 짙은 쪽)은 늘 부르는 쪽이 정한다. 여기 있는 기본값은 재료의 성질뿐이다."""
 from hand import *
 
-__all__ = ["MEDIA", "lay", "rub", "comb", "extend", "merge", "crisp", "wash", "swipe", "swell"]
+__all__ = ["MEDIA", "lay", "rub", "comb", "extend", "merge", "crisp", "planes", "wash", "swipe", "swell"]
 
 # w 겹마다의 폭(큰 붓에서 작은 붓으로) / reach 획의 길이(= reach * w ** .6) / n 한 줌에 긋는 획 수 / gap 그 간격(폭에 대한 비) / sway 손목의 흔들림(라디안)
 # turn 겹마다 결에서 돌리는 각 / tol 봐주는 어긋남(밝기 0~1) / delta 목표가 이만큼 달라지는 데서 획을 끊는다 / vary 획마다의 색 차이
@@ -329,11 +329,38 @@ def crisp(c, shape, col, r, ang, w=8., vary=.02, **kw):
             for q in clip([d * x + n * (y + r.normal(0, .06 * w)) for x in (p[:, 0].min(), p[:, 0].max())], core):
                 k = tint()
                 c.stroke("gouache", q[[0, len(q) // 2, -1]], w * r.uniform(.92, 1.08), k, k * .95, **kw)
-    for e in (.52 * w, 2.) if w > 5 else (min(.52 * w, 2.),):             # 넓은 붓이 남긴 틈을 메우고, 끝은 가는 붓으로 세운다
-        rims = _rims(shape, grow=-e / 2)
+    e, R = .52 * w if w > 5 else min(.52 * w, 2.), float(D.max())
+    for i, e in [(R - e / 2, e)] * (e < R < w) + [(e / 2, e)] + [(1., 2.)] * (w > 5):        # 작은 모양은 한가운데부터. 넓은 붓이 남긴 틈을 메우고, 끝은 가는 붓으로 세운다
+        rims = _rims(shape, grow=-i)
         for q in [P for P, _ in rims] + [h for _, H in rims for h in H]:
             c.stroke("gouache", np.vstack([q, q[:1]]), e, tint(), **{**kw, "press": "even", "spread": 1., "depth": .8, "cover": 2.2})
     return m
+
+
+def _whole(z, m, e):
+    """면 m 안의 조각들 z에서 가장 깊은 데가 e보다 얕은 섬(부스러기, 윤곽에 붙은 실)을 버린다. 깊이는 m의 윤곽이 아니라 이웃 면과의 경계에서 잰다"""
+    lab, deep = cv2.connectedComponents(np.uint8(z), connectivity=4)[1], cv2.distanceTransform(np.uint8(z | ~m), cv2.DIST_L2, 5) > e
+    return z & np.isin(lab, np.unique(lab[z & deep]))
+
+
+def planes(c, mask, light, cols, cuts, r, ang, w=8., **kw):
+    """과슈의 명암: 밝기 지도를 문턱들로 끊어, 가운데 색으로 다 덮고 그늘 쪽과 빛 쪽으로 한 면씩 crisp로 얹는다. cols와 같은 차례로 그 색을 칠한 마스크들을 돌려준다
+    cols: 그늘에서 빛까지의 색들, cuts: 그 사이의 문턱들(색보다 하나 적다). 층마다 말리고 칠한다(젖은 위에 칠하면 아래 색이 끌려와 옅어진다)
+    먼저 얹는 넓은 면은 뭉뚱그리고 뒤로 갈수록 지도에 가깝게 끊어 경계가 등고선처럼 나란해지지 않게 한다. 붓 폭 w보다 작은 섬과 틈은 버린다"""
+    assert len(cuts) == len(cols) - 1, "문턱(cuts)은 색(cols)보다 하나 적다"
+    m, k, box = np.asarray(mask, bool), len(cols) // 2, np.ones((3, 3), np.uint8)
+    inn, out = cv2.erode(np.uint8(m), box), [m] * len(cols)
+    light = np.float32(extend(light, (inn | m & (1 - cv2.dilate(inn, box))) > 0))        # 윤곽의 맨 바깥 화소는 믿지 않고 안쪽 값을 잇는다
+    for i in (k, *range(k - 1, -1, -1), *range(k + 1, len(cols))):
+        if i != k:
+            b = cv2.GaussianBlur(light, (0, 0), .6 * w / abs(i - k))
+            z = m & (b < cuts[i] if i < k else b >= cuts[i - 1])
+            for _ in "섬", "틈":                                          # 뒤집어 가며 작은 섬을 버리고 작은 틈을 메운다
+                z = m & ~_whole(z, m, .5 * w)
+            out[i] = z
+        c.dry()
+        crisp(c, out[i], cols[i], r, ang + r.normal(0, .12) * (i != k), w, **kw)
+    return out
 
 
 def wash(c, shape, col, r, col2=None, load=.5, wet=0., inside=None, keep=(), shift=None, bloom=.3, **kw):

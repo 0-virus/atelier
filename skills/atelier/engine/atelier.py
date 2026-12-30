@@ -381,7 +381,7 @@ class Canvas:
                     bl=bl, bh=bh.astype(f), lift=r.uniform(0, .38, nb_) ** 1.3, hw=W / 2, o=o, mode=MODE.get(tool, 0),
                     use=o["run"] / n, r0=int(r.integers(1024)), r1=int(r.integers(1024)), tool=tool, width=width, sid=seed)
 
-    def _water(s, rec, o, r):
+    def _water(s, rec, o, r, room=1.3):
         """물칠 한 번이 바탕에 남기는 투과율과, 붓이 그 자리에 닿는 때를 미리 구한다. 화소마다 딱 한 번 곱하므로 나누어 칠해도 결과가 같다.
         ponytail: 먼저 칠한 색이 다시 녹아 섞이지는 않는다. 젖은 색끼리의 번짐은 wet과 color2로 흉내 낸다."""
         _, tool, pts, width, c1, c2, _, seed = rec
@@ -389,7 +389,7 @@ class Canvas:
         k, wet, rough = s.k, o["wet"] * s.k, o["rough"] * s.k
         w = max(width * k, 1.5)
         p = pts.astype(np.float64) * k
-        m = 3 + wet * 1.3 + rough
+        m = 3 + wet * room + rough
         if tool == "area":
             q, d, nn, u0, v0, dr, dl, rows = sweep(p, w, o["dir"])
             X, Y = path(q[:2] if len(q) == 2 else np.repeat(q, 2, 0), max(1., dl * rows / 4000))
@@ -434,6 +434,8 @@ class Canvas:
         sd += (g(.16 * k) - .5) * rough * 2 + (g(.03 * wet + .1 * k) - .5) * wet * 1.8
         soft = .8 + wet
         c = np.clip(sd / (2 * soft) + .5, 0, 1)
+        if room < 2 and max(z.max() * out for z, out in ((c[0], y0 > 0), (c[-1], y1 < H), (c[:, 0], x0 > 0), (c[:, -1], x1 < W))) > .01:
+            return s._water(rec, o, np.random.default_rng(seed * 7919 + s.seed0), 2.)        # 번진 물이 판 끝에서 곧은 선으로 잘렸다. 넓은 판에서 다시 잰다
         c = c * c * (3 - 2 * c)
         D = c * (1 + o["edge"] / (1 + wet / 3) * np.exp(-np.maximum(sd, 0) / (1.1 * k)))
         D *= 1 + o["pool"] * 2 * (g(1.1 * k) - .5)
