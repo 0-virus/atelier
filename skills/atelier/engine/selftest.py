@@ -1,9 +1,9 @@
 """엔진 점검: 모든 도구를 (1) 한꺼번에, (2) 잘게 끊어 칠한 결과가 비트 단위로 같은지 본다. 도구 견본도 work/tools.jpg로 남긴다.
-뼈대, 입체, 카메라도 점검하고(rigtest), 안내선을 실제 캔버스에 그어 채색 전 검사 견본을 work/check.jpg로 남긴다.
+뼈대, 입체, 카메라(rigtest), 덩어리와 빛(formtest), 재료별 칠하기(mediumtest)도 점검하고, 안내선을 실제 캔버스에 그어 채색 전 검사 견본을 work/check.jpg로 남긴다.
 python -m selftest"""
 import sys, time
 from hand import *
-import rigtest
+import formtest, mediumtest, rigtest
 
 
 def chart(c):
@@ -45,8 +45,10 @@ if __name__ == "__main__":
             a.stroke(tool, bad, 20, (.2, .2, .2))
     a.flush()
     assert np.isfinite(a.C).all()
-    if not rigtest.run():
-        sys.exit(1)
+    for q in (rigtest, formtest, mediumtest):
+        if not q.run():
+            sys.exit(1)
+        print(q.__name__, f"이상 없음 {time.time() - t:.1f}초")
     c = Canvas(1000, 700, "paper", "#f2efe8", scale=1.2)    # 안내선을 획으로 긋고, 그 캔버스로 채색 전 검사를 한다
     sc = Scene(c, eye=(-60, 135, 520), look=(0, 80, 0), lens=40)
     sc.add(table((20, 0, -10), (100, 60), 74))
