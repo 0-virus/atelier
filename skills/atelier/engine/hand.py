@@ -1,5 +1,5 @@
 """손: 선을 긋고, 면을 채우고, 붓 갈 자리를 정하는 도우미. 마스크는 캔버스 단위 크기(h x w)의 bool 배열이다.
-인물 뼈대, 기본 입체, 카메라, 채색 전 검사(figure.py), 덩어리와 빛(form.py), 재료별 칠하기(medium.py)도 여기서 함께 불러온다."""
+인물 뼈대, 기본 입체, 카메라, 채색 전 검사(figure.py), 덩어리와 빛(form.py), 재료별 칠하기(medium.py), 사람의 손(grasp.py)도 여기서 함께 불러온다."""
 from atelier import *
 from figure import *
 
@@ -99,15 +99,12 @@ def fill(c, mask, col, r, tool="gouache", width=None, ang=None, inset=.3, gap=.4
 def cr(pts, n=8, closed=True):
     """점들을 지나는 매끈한 곡선(Catmull-Rom). 모양은 뼈대의 점에서 몇 cm 떨어진 점들로 직접 고른다."""
     p = np.asarray(pts, float)
-    q = np.vstack([p[-1:], p, p[:2]]) if closed else np.vstack([p[:1], p, p[-1:]])
-    out = []
-    for i in range(1, len(q) - 2):
-        p0, p1, p2, p3 = q[i - 1], q[i], q[i + 1], q[i + 2]
-        for t in np.linspace(0, 1, n, endpoint=False):
-            out.append(.5 * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t + (-p0 + 3 * p1 - 3 * p2 + p3) * t ** 3))
-    if not closed:
-        out.append(p[-1])
-    return np.array(out)
+    q = (np.vstack([p[-1:], p, p[:2]]) if closed else np.vstack([p[:1], p, p[-1:]]))[:, None]
+    (p0, p1, p2, p3), t = (q[i:len(q) - 3 + i] for i in range(4)), np.linspace(0, 1, n, endpoint=False)
+    t, t3 = t[:, None], np.array([x ** 3 for x in t])[:, None]                    # 세제곱은 하나씩 셈한다. 배열로 셈하면 끝자리가 달라지는 기계가 있다
+    out = .5 * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t + (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
+    out = out.reshape(-1, p.shape[1])
+    return out if closed else np.vstack([out, p[-1:]])
 
 
 def tube(pts, half, n=8):
@@ -191,3 +188,4 @@ def sheet(cs, path="work/sketches.jpg", width=1000, gap=28):
 
 from form import *                                      # 덩어리와 빛
 from medium import *                                    # 재료별 칠하기. 이 파일의 도우미를 쓰므로 맨 끝에서 불러온다
+from grasp import *                                     # 사람의 손. 위의 것을 모두 쓴다

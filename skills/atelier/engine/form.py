@@ -4,22 +4,22 @@
   Clay() … look(카메라)     덩어리를 cm로 더하고 깎아 빚은 다음 장면의 카메라로 본다
   View(캔버스) … dome(…)    빚지 않고 고른 윤곽 마스크를 둥글게 부풀린다(작은 인물, 연필, 목탄)
 배열은 모두 캔버스 단위 (h, w)라서 poly, glance와 그대로 겹친다. 단위와 축은 figure.py와 같다: cm, x 오른쪽, y 위, z 앞.
-사람의 머리, 손, 몸 모형은 여기에 없다. 그릴 사람을 보고 그때마다 직접 빚는다."""
+사람의 머리와 몸 모형은 여기에 없다. 그릴 사람을 보고 그때마다 직접 빚는다. 손은 grasp.py가 그 사람의 비율과 하는 일에서 세운다."""
 import copy, math
 from types import SimpleNamespace
 from atelier import POOL, cv2, nb, np              # atelier가 먼저다: numba 캐시 자리를 정한다
 from figure import Box, Camera, Figure, _spine
 
 __all__ = ["Clay", "View"]
-TUBE, ELL, BOX, LATHE = range(4)
+TUBE, ELL, BOX, LATHE, JOIN = range(5)
 STEP = 16                                           # 화면을 이 크기의 칸으로 나누고, 칸마다 볼 덩어리를 먼저 고른다
 _jit = nb.njit(cache=True, nogil=True, fastmath=True, error_model="numpy")
 _in = nb.njit(cache=True, nogil=True, fastmath=True, error_model="numpy", forceinline=True)     # 화소마다 수십 번 부르는 것
 
 
 # ───────────────────────── 거리 (numba) ─────────────────────────
-# Q 한 줄이 덩어리 하나: 0 이름, 1 종류, 2 붙임 1·깎음 -1, 3 풀리는 폭, 4:7 가운데, 7 감싸는 공의 반지름, 8:17 축(열), 17:21 치수,
-#   21 그 이름에서 가장 넓은 풀리는 폭, 22 공까지의 거리에 곱하면 어림 거리보다 늘 작은 비
+# Q 한 줄이 덩어리 하나: 0 이름, 1 종류, 2 붙임 1·깎음 -1(다른 이름에서 돋은 것은 크기가 그 번호 + 2), 3 풀리는 폭, 4:7 가운데, 7 감싸는 공의 반지름,
+#   8:17 축(열), 17:21 치수, 21 그 이름에서(거기서 돋은 것들과의 이음까지) 가장 넓은 풀리는 폭, 22 공까지의 거리에 곱하면 어림 거리보다 늘 작은 비
 # V 한 줄은 관의 마디(0:4 가운데, 4:8 곧게 이은 방향, 8:12와 12:16 휘는 정도. 넷째는 늘 굵기. 16 길이의 반, 17 감싸는 공의 반지름)
 #   또는 회전체의 옆선(반지름, 높이, 반지름, 높이)
 @_in
@@ -83,15 +83,23 @@ def _prim(i, Q, V, dx, dy, dz, cap):
 def _dist(x, y, z, Q, V, idx, n, wide=False):
     """(가장 가까운 겉면까지의 거리, 그 이름 번호). idx[:n]: 볼 덩어리. 이름이 같으면 차례로 붙이고 깎으며, 다르면 가까운 쪽
     wide: 납작한 타원체의 어림 거리는 멀수록 참보다 짧다. 반그늘처럼 먼 거리를 믿어야 할 때 감싸는 공까지의 거리보다 짧지 않게 한다"""
-    best, who, cur, d = 1e9, -1., -1., 1e9
+    best, who, cur, d, s1, b1, s2, b2 = 1e9, -1., -1., 1e9, -1., 1e9, -1., 1e9
     for j in range(n):
         i = idx[j]
         if Q[i, 0] != cur:
             if d < best:
                 best, who = d, cur
+            t = abs(Q[i, 2])
+            if t > 1 and t != s1:                       # 줄기의 거리를 받아 둔다. 줄기는 돋은 것들의 바로 앞에 있고, 돋은 것에서 또 돋기도 해서(팔, 손, 손가락) 둘을 기억한다
+                s1, b1, s2, b2 = t, b2 if t == s2 else d if cur == t - 2 else 1e9, s1, b1
             cur, d = Q[i, 0], 1e9
         dx, dy, dz, k = x - Q[i, 4], y - Q[i, 5], z - Q[i, 6], Q[i, 3]
         ball = math.sqrt(dx * dx + dy * dy + dz * dz) - Q[i, 7]
+        if Q[i, 1] == JOIN:                             # 돋은 자리 둘레에서만 줄기와 매끈하게 잇는다
+            k *= _ease(-1.6 * ball / Q[i, 7])
+            if k > 1e-6:
+                d = min(d, b1) - max(k - abs(d - b1), 0.) ** 2 / (4 * k)
+            continue
         far = ball * (Q[i, 22] if ball > 0 else 1.)
         cap = min(d + k, best + 2 * Q[i, 21]) if Q[i, 2] > 0 else k - d if d < best + 2 * Q[i, 21] else -1e9
         if far < cap:                                   # 답을 바꾸지 못할 만큼 먼 덩어리는 건너뛴다
@@ -139,6 +147,7 @@ def _march(y0, eye, E, F, reach, Q, V, I, N, P, O):
     """y0부터 한 칸 높이의 띠를 본다. E: 시선(단위 벡터) -> I: 이름 번호(1부터), N: 법선, P: 자리, O: 구석의 트임"""
     H, W = I.shape
     see, near, p, g = np.empty(len(Q), np.int64), np.empty(len(Q), np.int64), np.empty(3), np.empty(3)
+    tries = 800 if (Q[:, 1] == JOIN).any() else 200     # 손날처럼 길게 스치는 윤곽에서 걸음이 모자라면 구멍이 난다. 돋은 것이 없는 옛 그림은 그대로 둔다
     for x0 in range(0, W, STEP):
         y1, x1 = min(y0 + STEP, H), min(x0 + STEP, W)
         e = E[(y0 + y1) // 2, (x0 + x1) // 2]
@@ -149,7 +158,7 @@ def _march(y0, eye, E, F, reach, Q, V, I, N, P, O):
         for y in range(y0, y1):
             for x in range(x0, x1):
                 e, s, left = E[y, x], max(lo, 1.), 3
-                for _ in range(200):
+                for _ in range(tries):
                     px = s / F                          # 그 거리에서 한 단위가 몇 cm인가
                     d, who = _dist(eye[0] + e[0] * s, eye[1] + e[1] * s, eye[2] + e[2] * s, Q, V, see, n)
                     if d < .05 * px:                    # 닿았다. 지나쳤으면 되돌아오며 세 번 더 맞춘다
@@ -258,9 +267,24 @@ def _snap(P, h, Q, V):
             P[i] -= g * d
 
 
+@_jit
+def _gaps(P, Q, V, out):
+    """점마다 가장 가까운 겉면까지의 거리"""
+    idx = np.arange(len(Q))
+    for i in range(len(P)):
+        out[i] = _dist(P[i, 0], P[i, 1], P[i, 2], Q, V, idx, len(idx))[0]
+
+
 def _bands(f, h, *a):
     """띠마다 나누어 한꺼번에 돌린다. 띠끼리 서로 건드리지 않으므로 순서와 상관없이 결과가 같다"""
     list(POOL.map(lambda y: f(y, *a), range(0, h, STEP)))
+
+
+def _within(name, names, kin):
+    """name이 names 가운데 하나이거나 거기에 딸린 것인가"""
+    while name and name not in names:
+        name = kin.get(name)
+    return name is not None
 
 
 def _curve(pts, n):
@@ -276,7 +300,7 @@ class Clay:
     모든 덩어리의 선택값: k 이웃과 풀리는 폭(cm. 안 주면 가장 얇은 반지름의 1/3), cut 깎기, both x=0을 사이에 두고 좌우에 함께."""
 
     def __init__(s):
-        s.rows, s.segs, s.O, s.R = [], [], np.zeros(3), np.eye(3)
+        s.rows, s.segs, s.kin, s.O, s.R = [], [], {}, np.zeros(3), np.eye(3)
 
     # ── 자리
     def on(s, who, what=(0, 0, 0)):
@@ -316,9 +340,16 @@ class Clay:
         a = np.asarray(size, float) / 2
         return s._put(name, BOX, np.asarray(c, float), _spine(*turn), [*a, round], np.linalg.norm(a), a.min(), **o)
 
-    def tube(s, name, pts, r, **o):
-        """점들을 매끈하게 지나는 관. r: 굵기(반지름) 하나 또는 점마다. 두 점이면 양 끝이 둥근 막대(캡슐)"""
-        P = _curve(np.c_[np.asarray(pts, float), np.broadcast_to(np.asarray(r, float), len(pts))], 40)
+    def tube(s, name, pts, r, flat=None, **o):
+        """점들을 매끈하게 지나는 관. r: 굵기(반지름) 하나 또는 점마다. 두 점이면 양 끝이 둥근 막대(캡슐)
+        flat=((x, y, z), 배): 단면이 그쪽으로 그 배(1 이상)만큼 넓은 타원이 된다(손목, 손가락, 띠)"""
+        P, T = np.c_[np.asarray(pts, float), np.broadcast_to(np.asarray(r, float), len(pts))], np.eye(3)
+        if flat:                                        # 그쪽으로 눌러 둔 자리에서 둥근 관을 빚는다. 거리는 참보다 짧게 나올 뿐이다
+            e = np.asarray(flat[0], float)
+            e, wide = e / np.linalg.norm(e), max(float(flat[1]), 1.)
+            T = T + (1 / wide - 1) * np.outer(e, e)
+            P[:, :3] = P[:, :3] @ T
+        P = _curve(P, 40)
         thin = P[:, 3] < np.min(r)
         P[thin, 3] = np.min(r)                          # 이은 선이 고른 굵기보다 가늘어지지 않게
         c, i, u = (P[:, :3].min(0) + P[:, :3].max(0)) / 2, len(s.segs), np.diff(P, axis=0)
@@ -331,7 +362,17 @@ class Clay:
             L = np.linalg.norm(v[:3]) + 1e-9
             k = np.linalg.lstsq((h * h - 1) * np.c_[h * 0 + 1, h] * L / 4, P[a:b + 1] - m - v * h / 2, rcond=None)[0]      # 구간이 3차 곡선이라 어림 없이 맞는다
             s.segs.append([*m - [*c, 0], *v / L, *k[0], *k[1], L / 2, ball(P[a:b + 1], m[:3])])
-        return s._put(name, TUBE, c, np.eye(3), [i, len(s.segs), 0, 0], ball(P, c), P[:, 3].min(), **o)
+        if flat:
+            C = P[:, :3] @ np.linalg.inv(T)             # 누르기 전의 자리
+            c, far = np.linalg.solve(T, c), wide - 1
+            return s._put(name, TUBE, c, T, [i, len(s.segs), 0, far], (np.linalg.norm(C - c, axis=1) + P[:, 3] * wide).max(), P[:, 3].min(), **o)
+        return s._put(name, TUBE, c, T, [i, len(s.segs), 0, 0], ball(P, c), P[:, 3].min(), **o)
+
+    def sprout(s, name, stem, at=None, r=2., k=.6):
+        """name을 stem에 딸린 것으로 둔다: stem을 부르면(v.mask, gap, clash) 함께 나온다. 한 몸이면서 따로인 것(손가락, 가지, 꽃잎)에 쓴다
+        at: 돋은 자리. 거기서 r(cm) 안에서만 stem과 매끈하게 이어지고, 먼 데서 stem이나 이웃과 맞닿아도 녹아 붙지 않는다. 안 주면 그냥 얹힌다(손톱)"""
+        s.kin[name] = stem
+        return s if at is None else s._put(name, JOIN, np.asarray(at, float), np.eye(3), [0, 0, 0, 0], r, k=k)
 
     def add(s, item, name=None):
         """장면의 물건(상자, 회전체, 묶음)을 제 이름으로 함께 세운다. 그래야 서로 가리고 그림자를 드리운다. 사람은 직접 빚는다"""
@@ -351,15 +392,85 @@ class Clay:
             w._put(name, LATHE, item.at, item.R, [i, len(s.segs), .25 if item.open else 0, 0], np.hypot(*p.T).max() + 1)
         return s
 
+    def _pack(s, rows):
+        """덩어리들 -> 이름들, 셈할 표 Q, 관의 마디 V"""
+        names = list(dict.fromkeys(r[0] for r in rows))
+        rows = [r for r in rows if r[1] != JOIN or s.kin[r[0]] in names]                                               # 줄기를 빼고 부르면 이을 것도 없다
+        stem = {r[0]: s.kin[r[0]] for r in rows if r[1] == JOIN}
+        line = lambda n: [n, *(q for k in names if stem.get(k) == n for q in line(k))]                                 # 돋은 것은 줄기 바로 뒤에 모은다
+        names = [q for n in names if n not in stem for q in line(n)]
+        Q = np.array([[names.index(r[0]), *r[1:]] for r in sorted(rows, key=lambda r: (names.index(r[0]), r[1] == JOIN))], float).reshape(-1, 21)     # 이름끼리 모으되 그 안에서는 넣은 순서
+        if len(Q):
+            i, up = Q[:, 0].astype(int), np.array([names.index(stem[n]) if n in stem else -1 for n in names])
+            Q[:, 2] *= up[i] + 2                        # 줄기가 없으면 1 그대로다
+            wide = np.array([Q[(i == n) | (up[i] == n) & (Q[:, 1] == JOIN), 3].max() for n in range(len(names))])                   # 돋은 것들이 이어지는 폭까지
+            Q = np.c_[Q, wide[i], [q[17:20].min() / q[7] if q[1] == ELL else 1 / (1 + q[20]) if q[1] == TUBE else 1 for q in Q]]
+        return names, Q, np.array(s.segs or [[0.] * 18], float)
+
+    def gap(s, *names):
+        """그 이름들의 겉면까지 거리(cm)를 재는 자를 돌려준다: 장면 좌표의 점들 (…, 3) -> (…). 안쪽은 음수다. 이름을 안 주면 지금까지 붙인 모든 것"""
+        _, Q, V = s._pack(s.pick(*names) if names else s.rows)
+        def far(P):
+            P, d = np.asarray(P, float), np.full(np.shape(P)[:-1], 1e9)
+            p, q = np.ascontiguousarray(P).reshape(-1, 3), d.reshape(-1)
+            if len(Q):
+                list(POOL.map(lambda i: _gaps(p[i:i + 1024], Q, V, q[i:i + 1024]), range(0, len(p), 1024)))
+            return d
+        return far
+
+    def clash(s, a, b):
+        """이름(들) a와 b가 서로 파고든 깊이 deep(cm. 음수면 떨어진 거리), 가장 깊은(가까운) 자리 at, a를 그만큼 옮기면 풀리는 쪽 away(단위 벡터)"""
+        A, B = (s.gap(*np.atleast_1d(n)) for n in (a, b))
+        f = lambda p: (lambda u, v: np.maximum(u, v) + .05 * np.minimum(u, v))(A(p), B(p))          # 두 겉면에서 함께 깊은 자리를 찾는다. 떨어져 있으면 한가운데
+        p = s.core(s.pick(*np.atleast_1d(a), *np.atleast_1d(b)))[0]                                 # 덩어리마다 속의 점들에서 떠나 걸음을 줄여 간다
+        if not len(p):
+            return SimpleNamespace(deep=-1e9, at=np.zeros(3), away=np.zeros(3))
+        p = p[np.argsort(f(p), kind="stable")[:40:2]]
+        d = np.array([(x, y, z) for x in (-1, 0, 1) for y in (-1, 0, 1) for z in (-1, 0, 1)], float)
+        h = max(float(np.abs(f(p)).min()), 1.)
+        while h > .01:
+            q = p[:, None] + d * h
+            v = f(q)
+            i = v.argmin(1)
+            p = q[np.arange(len(p)), i]
+            if (i == 13).all():
+                h /= 2
+        c = p[f(p).argmin()]
+        e = np.eye(3) * .02
+        n = lambda c: B(c + e) - B(c - e) - A(c + e) + A(c - e)
+        n = n(c) if np.linalg.norm(n(c)) > .01 else n(c + [.03, .05, .04])                         # 한가운데에 박히면 어느 쪽으로든 나간다
+        return SimpleNamespace(deep=float(-A(c) - B(c)), at=c, away=n / (np.linalg.norm(n) + 1e-12))
+
+    def core(s, rows):
+        """덩어리들의 속에 든 점들(장면 좌표)과 그 점에서 겉면까지의 살(cm, 어림)"""
+        out, t = [np.zeros((0, 4))], np.linspace(-.8, .8, 5)[:, None]
+        for r in rows:
+            c, T, h = np.array(r[4:7]), np.array(r[8:17]).reshape(3, 3), np.array([[-.7], [0], [.7]])
+            if r[2] < 0 or r[1] == JOIN:
+                continue
+            if r[1] == TUBE:
+                g = np.array(s.segs[int(r[17]):int(r[18])])[:, None]
+                q, w = g[..., :3] + g[..., 4:7] * g[..., 16:17] * h, g[..., 3:4] + g[..., 7:8] * g[..., 16:17] * h
+                q, w = c + q.reshape(-1, 3) @ np.linalg.inv(T), w.reshape(-1, 1)
+            elif r[1] == LATHE:
+                g = np.array(s.segs[int(r[17]):int(r[18])])
+                q, w = c + g[:, 1:2] * T[:, 1], g[:, :1]
+            else:
+                q, w = c + np.vstack([t * r[17 + i] * T[:, i] for i in range(3)]), np.tile(min(r[17:20]) * np.sqrt(1 - t * t), (3, 1))
+            out.append(np.c_[q, w])
+        out = np.vstack(out)
+        return out[:, :3], out[:, 3]
+
+    def pick(s, *names):
+        """그 이름들과 거기에 딸린 것들의 덩어리"""
+        return [r for r in s.rows if _within(r[0], names, s.kin)]
+
     def look(s, cam):
         """그 장면의 카메라(sc.cam)로 본 모습"""
         v = View(cam)
-        v.names = list(dict.fromkeys(r[0] for r in s.rows))
+        v.kin, (v.names, *clay) = s.kin, s._pack(s.rows)
         if s.rows:
-            at, E = v.names.index, v.ray / np.linalg.norm(v.ray, axis=-1, keepdims=True)
-            Q = np.array([[at(r[0]), *r[1:]] for r in sorted(s.rows, key=lambda r: at(r[0]))], float)     # 이름끼리 모으되 그 안에서는 넣은 순서
-            Q = np.c_[Q, [Q[Q[:, 0] == q[0], 3].max() for q in Q], [q[17:20].min() / q[7] if q[1] == ELL else 1 for q in Q]]
-            v.clay = Q, np.array(s.segs or [[0.] * 18], float)
+            v.clay, E = clay, v.ray / np.linalg.norm(v.ray, axis=-1, keepdims=True)
             _bands(_march, len(E), v.cam.eye, E, v.cam.F, v.reach, *v.clay, v.id, v.n, v.p, v.open)
             v.own, v.bare = v.id > 0, v.n.copy()
         return v
@@ -375,7 +486,7 @@ class View:
         c, far = getattr(c, "cam", c), 1e5              # 캔버스만 주면 아주 멀리서 본 카메라: 1cm가 한 단위로 보인다
         s.cam = c = c if isinstance(c, Camera) else Camera(c.w, c.h, (0, 0, far), (0, 0, 0), 36 * far / max(c.w, c.h))
         h, w = int(c.h), int(c.w)
-        s.names, s.id, s.clay, s.own = [], np.zeros((h, w), np.int32), None, np.zeros((h, w), bool)
+        s.names, s.kin, s.id, s.clay, s.own = [], {}, np.zeros((h, w), np.int32), None, np.zeros((h, w), bool)
         s.n, s.p = np.zeros((2, h, w, 3), np.float32)
         s.bare = s.n                                    # 주름을 잡기 전의 빚은 면
         s.h, s.open = np.zeros((h, w), np.float32), np.ones((h, w), np.float32)
@@ -383,8 +494,12 @@ class View:
         s.ray = c.f + ((np.arange(w) + .5 - c.cx) / c.F)[None, :, None] * c.r - ((np.arange(h) + .5 - c.cy) / c.F)[:, None, None] * c.u   # 화소마다의 시선
 
     def mask(s, *names):
-        """그 이름들이 보이는 자리(bool). 이름을 안 주면 무엇이든 있는 자리"""
-        return np.isin(s.id, [s.names.index(n) + 1 for n in names]) if names else s.id > 0
+        """그 이름들과 거기에 딸린 것이 보이는 자리(bool). 이름을 안 주면 무엇이든 있는 자리"""
+        return np.isin(s.id, [i + 1 for i in s._at(names)]) if names else s.id > 0
+
+    def _at(s, names):
+        """이름들과 거기에 딸린 것들의 자리. 없는 이름이면 ValueError"""
+        return [i for n in names for i in [i for i, q in enumerate(s.names) if _within(q, [n], s.kin)] or [s.names.index(n)]]
 
     # ── 가벼운 길: 윤곽을 부풀리고 주름을 잡는다
     def dome(s, name, m, r, behind=()):
@@ -464,7 +579,7 @@ class View:
         P = np.stack([np.interp(t, L, q) for q in C.T], -1)
         if s.clay:
             Q, V = s.clay
-            _snap(P, px / 2, Q[np.isin(Q[:, 0], [s.names.index(n) for n in names])] if names else Q, V)
+            _snap(P, px / 2, Q[np.isin(Q[:, 0], s._at(names))] if names else Q, V)
         xy, z = c.project(P), np.where(s.own & s.mask(*names), c.depth(s.p), 0).astype(np.float32)
         ok = np.isfinite(xy).all(1) & (xy >= 0).all(1) & (xy < z.shape[::-1]).all(1)
         x, y = np.where(ok[:, None], xy, 0).astype(int).T
