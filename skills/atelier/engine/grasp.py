@@ -3,7 +3,7 @@
   손 = Hand(length=…, breadth=…, thick=…)       그 사람의 손. 두 손이 같은 값을 쓴다
   g = 손.on("l", 인물)                            왼손. 팔이 따라온다. 인물을 안 주면 손만 선다
   g.seat(…) g.tips(…) g.place(…)                 앉힌다: 손바닥을 겉면에 / 손끝을 고른 점에 / 손목을 고른 자리에
-  g.wrap() g.bend(…)                             닿을 때까지 굽힌다 / 관절 각도를 직접 준다
+  g.wrap() g.bend(…) g.touch(…)                  닿을 때까지 굽힌다 / 관절 각도를 직접 준다 / 쥔 채로 손가락 하나만 다른 것에 댄다
   g.flesh(이름) g.check() g.peek(sc) g.lines(v)    살을 붙인다 / 겹침과 틈을 잰다 / 손만 크게 본다 / 칠할 때 그을 선
 
 손의 자리표는 손목 한가운데에서 잰 (엄지 쪽, 손끝 쪽, 손등 쪽) cm이고 두 손이 같다(오른손은 거울에 비춰 놓는다).
@@ -34,7 +34,9 @@ LEAN = np.radians([(0, 0, 0), (0, -2, -3), (0, 0, 0), (0, 1.5, 3), (0, 3, 6)])  
 RANGE = np.array([[(-12, 62), (-6, 58), (-10, 61), (-15, 81)], [(-12, 20), (-25, 87), (0, 106), (-6, 70)], [(-12, 12), (-25, 87), (0, 107), (-6, 70)],
                   [(-18, 10), (-25, 87), (0, 107), (-6, 70)], [(-30, 8), (-25, 87), (0, 104), (-6, 68)]], float)
 FORE, FLAT = ((1, 4, 8, 12, 17, 24), (1.60, 1.74, 2.16, 2.74, 3.33, 3.28)), ((0, 4, 8, 12, 17, 24), (1.18, 1.05, .88, .70, .45, .35))       # 손목에서 잰 자리마다 팔뚝의 반지름과, 나란한 두 뼈의 간격(반). 어림
+NAIL = 1.42, 1.12, 1.15, 1.10, .88                                                          # 손톱의 길이. 어림
 CURL = np.array([0, 12, 25, 40, 60, 85])                                                    # 쥐기 전에 둘째 관절을 미리 굽혀 볼 정도
+NEARER = "어깨를 앞으로 내밀거나({}_clav), 허리와 가슴을 숙이거나 틀거나, 물건을 몸에 붙인다"     # 팔이 다 펴졌을 때 푸는 길
 unit = lambda v: v / (np.linalg.norm(v, axis=-1, keepdims=True) + 1e-12)
 
 
@@ -181,7 +183,7 @@ class Hand:
         if not nail:
             return
         # 손톱: 겉면 바로 밑에 휜 판을 묻고, 손톱 모양으로 살을 걷어 드러낸다
-        long, end, half, (over, shape) = (1.42 if th else (1.12, 1.15, 1.10, .88)[f - 1]) * g, L[2] + t[6], w[5] * (.74 if th else .71), s.nail
+        long, end, half, (over, shape) = NAIL[f] * g, L[2] + t[6], w[5] * (.74 if th else .71), s.nail
         far, top, free = m.gap(n), P[2] + d[2] * np.array([end - long - .3 * g, end - long, end - .48 * g])[:, None] + E[2, 2] * 2 * t[5], over > .05
         for _ in range(24):
             top = top - E[2, 2] * far(m.world(top))[:, None] * .9
@@ -264,7 +266,7 @@ class Grip:
         s.O, s.B, s.fore = np.zeros(3), np.diag([s.sg, 1., 1]), np.array([0, -1., 0])
         s.q, s.cup, s._cup = s._curl(.25), .2, None
         s.m = s.far = s.bar = s.name = s.goal = None
-        s.what, s.press, s.notes, s.near, s.marks, s._mine, s._face, s._way = (), .08, {}, {}, [], [], np.zeros(3), {}
+        s.what, s.also, s.press, s.short, s.notes, s.near, s.marks, s._mine, s._face, s._way = (), {}, .08, 0., {}, {}, [], [], np.zeros(3), {}
         if who:
             s._follow()
 
@@ -305,7 +307,7 @@ class Grip:
         return s._arm(elbow)
 
     def seat(s, m, what, at, along, lift=0., spot=(0., .5), press=.08, elbow=None):
-        """손바닥을 겉면에 앉힌다. what: 흙 m에 있는 이름(들), at: 겉면의 한 점(가까우면 된다), along: 손가락이 뻗는 쪽, lift: 손바닥이 뜨는 거리(cm).
+        """손바닥을 겉면에 앉힌다. what: 흙 m에 있는 이름(들), at: 겉면의 한 점(가까우면 된다. 손등은 그 겉면이 보는 쪽을 향한다), along: 손가락이 뻗는 쪽(장면 좌표), lift: 손바닥이 뜨는 거리(cm).
         spot: 그 점에 올 손바닥의 자리 (새끼 쪽 -1 ~ 엄지 쪽 1, 손목 0 ~ 손가락 뿌리 1), press: 살이 눌리는 깊이. 손목과 팔뚝이 박히면 손을 기울여 뺀다"""
         s._hold(m, what, press)
         p, n = _onto(s.far, at)
@@ -348,12 +350,23 @@ class Grip:
         """닿을 것을 정한다. 앞서 붙인 제 살은 걷는다"""
         s._clear()
         s.m, s.what, s.press, s.goal = m, tuple(np.atleast_1d(what)), press, None
-        for n in s.what:
-            if not m.pick(n):
-                raise ValueError(f"흙에 {n}이 없다. 먼저 빚거나 m.add(sc[이름])으로 세운다. 있는 이름: {', '.join(dict.fromkeys(r[0] for r in m.rows)) or '없음'}")
-        on, rest = {id(r) for r in m.pick(*s.what)}, copy.copy(m)
-        rest.rows = [r for r in m.rows if id(r) not in on]
-        s.far, s.bar = m.gap(*s.what), rest.gap()                                           # 닿을 것과, 비켜 갈 나머지
+        s.far, s.bar = s._apart(s.what)
+        s._anew()
+
+    def _anew(s):
+        """손가락을 모두 새로 굽힌다: 손가락마다 따로 대 둔 것과 적어 둔 말을 잊는다"""
+        s.also = {}
+        for k in DIGITS:
+            s.notes.pop(k, None)
+
+    def _apart(s, what):
+        """흙에서 그 이름들까지의 거리와, 비켜 갈 나머지까지의 거리"""
+        for n in what:
+            if not s.m.pick(n):
+                raise ValueError(f"흙에 {n}이 없다. 먼저 빚거나 m.add(sc[이름])으로 세운다. 있는 이름: {', '.join(dict.fromkeys(r[0] for r in s.m.rows)) or '없음'}")
+        on, rest = {id(r) for r in s.m.pick(*what)}, copy.copy(s.m)
+        rest.rows = [r for r in s.m.rows if id(r) not in on]
+        return s.m.gap(*what), rest.gap()
 
     def _off(s, p):
         """흙에 있는 모든 것까지의 거리"""
@@ -396,7 +409,7 @@ class Grip:
 
     def _arm(s, elbow=None):
         """손목을 팔에 잇는다. 인물이 있으면 팔을 뻗고, 손의 방향을 팔뚝의 돌림과 손목의 굽힘으로 나누어 뼈대에 넣는다. 손은 그렇게 나온 손목을 따른다"""
-        f, sd = s.who, s.side
+        f, sd, s.short, shut = s.who, s.side, 0., False                                     # short: 팔이 못 미친 거리
         s.notes.pop("arm", None), s.notes.pop("wrist", None)
         if f is None:
             s.fore = unit(s.local(s.O - s.B[:, 1] * 25 if elbow is None else elbow))
@@ -415,11 +428,11 @@ class Grip:
             v = unit(v - (v @ dv) * dv)
             ca, t = np.clip((a * a + d * d - b * b) / (2 * a * d), -1, 1), np.radians(np.arange(-180, 180, 6))[:, None]
             E = S + a * (ca * dv + math.sqrt(1 - ca * ca) * (v * np.cos(t) + np.cross(dv, v) * np.sin(t)))
-            hit, best = s._through(E, S, S + dv * d), (1e9, None)
+            hit, best, free = s._through(E, S, S + dv * d), (1e9, None), 1e9
             for i, e in enumerate(E):
                 over, ease = s._bent(S, e, S + dv * d, Rp, R)
-                best = min(best, (over ** 2 / 50 + ease + 1.2 * (1 - math.cos(t[i, 0])) + hit[i], i, tuple(e)))
-            pole = best[2]
+                best, free = min(best, (over ** 2 / 50 + ease + 1.2 * (1 - math.cos(t[i, 0])) + hit[i], i, tuple(e), over)), min(free, over)
+            pole, shut = best[2], best[3] > free + 3                                        # shut: 관절이 편한 자리를 두고 막히지 않은 데로 비켰다
         f.set(**{sd + "_elbow": (0, 0), sd + "_wrist": (0, 0)}).reach(sd + "_arm", W, pole=pole)
         r, w, t = _split(f.joints()[sd + "_elbow"][1].T @ R, s.sg)
         f.set(**{sd + "_elbow": (f.A[sd + "_elbow"][0], r), sd + "_wrist": (w, t)})
@@ -431,7 +444,11 @@ class Grip:
             s.notes["wrist"] = (f"{s.ko}목이 범위를 넘어({', '.join(over)}) 손을 {off:.0f}도 돌려 맞췄다. 손이 뻗는 쪽을 {say(s.B[:, 1])}, 손등을 {say(s.B[:, 2])} 가까이로 고르거나"
                                 f"{' 팔꿈치(elbow)를 다른 데로 두거나' if elbow is not None else ''} 몸의 자리와 방향을 바꾼다")
         if np.linalg.norm(s.O - W) > .5:
-            s.notes["arm"] = f"{s.ko}목이 고른 자리에 {np.linalg.norm(s.O - W):.1f}cm 못 미친다. 어깨를 {say(W - s.O)}cm 옮기거나 닿을 점을 가까이 고른다"
+            s.short, e = float(np.linalg.norm(s.O - W)), f.A[sd + "_elbow"][0]
+            why = "팔이 다 접혔다" if e > 145 else "팔꿈치를 둘 자리가 몸통이나 물건에 막혔다" if shut else "어깨나 팔뚝이 그쪽으로 더 돌지 않는다"
+            s.notes["arm"] = f"{s.ko}목이 고른 자리에 {s.short:.1f}cm 못 미친다. " + (
+                f"팔이 다 펴져서 팔꿈치(elbow)로는 풀리지 않는다. 어깨가 {say(W - s.O)}cm 더 가야 한다: {NEARER.format(sd)}" if e < 5 else
+                f"{why}. 손이 뻗는 쪽을 바꾸거나, 허리와 가슴을 틀거나, 물건을 옮긴다")
         return s
 
     def _through(s, E, S, W):
@@ -471,7 +488,8 @@ class Grip:
     # ── 굽힌다
     def _walls(s, f, what=None):
         """손가락 f가 닿을 것과 비킬 것: 겉면 점들 -> 물건까지의 거리(눌리는 깊이를 뺀 것), 제 손바닥과 둘레의 다른 것까지, 먼저 굽힌 손가락들까지. what: 물건 대신 닿을 제 손가락들"""
-        (t, r), far = s.hand.at[f][3:], s.own.gap(*what) if what else s.far and (lambda c: s.far(s.world(c)))
+        (t, r), to = s.hand.at[f][3:], s.also.get(f, (0, s.far))[1]
+        far = s.own.gap(*what) if what else to and (lambda c: to(s.world(c)))
         rest = [DIGITS[i] for i in s.near if not what or DIGITS[i] not in what]
         mine, palm, k = s.own.gap(*rest) if rest else None, s._palm if f else s._bare, np.flatnonzero(t > 1.3)
 
@@ -527,10 +545,12 @@ class Grip:
         rest, walls, last = np.clip(rest, lo, hi), s._walls(f, what), np.array([(0, 0, 1, .6), (0, 0, 0, 1)], float)
 
         def cast(kind, a, b):
-            """시작 자세, 움직이는 비, 끝. 손가락(0)은 벌림 a, 엄지는 앞으로 세운 각 a에서 손가락 쪽으로 오거나(1) 벌린 각 a에서 앞으로 온다(2). b: 미리 굽힌 정도"""
+            """시작 자세, 움직이는 비, 끝. 손가락(0)은 벌림 a, 엄지는 앞으로 세운 각 a에서 손가락 쪽으로 오거나(1) 벌린 각 a에서 앞으로 오거나(2) 세운 각은 두고 끝 두 마디만 굽는다(3). b: 미리 굽힌 정도"""
             o, w = 0 * a, np.zeros((len(a), 3, 4))
             w[:, 1:], w[:, 0, int(kind != 1)] = last, -1 if kind == 1 else 1
-            q = np.stack([(a, o - 20, b, .6 * b), (o + hi[0], a, b, .5 * b), (a, o + lo[1], b, .5 * b)][kind], 1)
+            if kind == 3:
+                w[:, 0] = last[0]
+            q = np.stack([(a, o - 20, b, .6 * b), (o + hi[0], a, b, .5 * b), (a, o + lo[1], b, .5 * b), (a, o + s.q[f, 1], b, .5 * b)][kind], 1)
             return q, w, np.tile(rest if loose else np.where(np.arange(4) == (0 if kind == 1 else 9), lo, hi), (len(a), 1))
 
         def cost(q):
@@ -588,11 +608,12 @@ class Grip:
         rest[1:, 0] += np.array([1, .1, -.7, -1.6]) * spread
         want = [f for f in (2, 1, 3, 4, 0) if DIGITS[f] in np.atleast_1d(only)]
         s._way = {}
-        for i in range(6):                                                                  # 손바닥의 모양이 굽힌 정도를 따라 바뀌므로 다시 앉혀 가며 맞춘다
+        s._anew()
+        for i in range(8):                                                                  # 손바닥의 모양이 굽힌 정도를 따라 바뀌므로 다시 앉혀 가며 맞춘다
             near, cup = s.near, s.cup
             s._frame()
             low = s._low() + s.press if s.goal else 0.
-            if i == 5 or i > 2 and abs(min(low, 0) if s.goal and s.goal[3] else low) < .06:
+            if i == 7 or i == 5 and (low > -.12 or 0 not in want or near[0] > .12 or s.notes) or i > 2 and abs(min(low, 0) if s.goal and s.goal[3] else low) < .06:
                 s.near, s.cup = near, cup
                 break
             if i and s.goal:
@@ -606,11 +627,13 @@ class Grip:
                     e = unit(np.sum(e, 0)) if e else np.zeros(3)
                     s._face = e * (1 - e[2]) / 2
                 n, todo = 2 if f in (1, 3) else 3, [s._way[f]] if f in s._way else None
-                if f in (0, 2) or n not in s.near:
+                if f == 0 and i > 4:                                                        # 맞선 엄지를 따라 두덩이 물건으로 끌려 들어가 끝나지 않을 때: 뿌리는 두고 끝 두 마디로 닿는다
+                    s._bend(0, rest[0], [(3, s.q[0, 0] + np.arange(-12, 13, 4), (-10, 10))])
+                elif f in (0, 2) or n not in s.near:
                     s._bend(f, rest[f], todo)
                 else:                                                                       # 옆 손가락과 나란히 굽는다
                     s._bend(f, np.r_[rest[f][0], (rest[f] + s.q[n] - rest[n])[1:]], todo, 2.)
-            held = [f for f in want if s.near[f] < .12]
+            held = [f for f in want if s.near[f] < .12 or f == 0 and i > 4]
             s.near = {f: s.near[f] for f in held}                                            # 닿지 않은 것은 걷어 내고 다시 굽힌다
             s.own.rows[:] = [r for r in s.own.rows if r[0] == "palm" or r[0] in [DIGITS[f] for f in held]]
             s._loosen(held, rest)
@@ -639,6 +662,29 @@ class Grip:
         for f in sorted(use, key=lambda f: (f == 0, f)):
             s._aim(f, rest[f], s.local(T[use.index(f)]), N[use.index(f)] @ s.B)
         s._loosen(use, rest)
+        return s._rough()
+
+    def touch(s, what, points):
+        """쥐거나 짚은 채로(seat, tips 다음에) 고른 손가락만 흙에 있는 다른 것의 고른 점에 댄다: 자루를 쥔 손의 엄지를 그 앞의 물건에. points는 tips와 같다.
+        손목과 나머지 손가락은 그대로고, 검사도 그 손가락은 그것과 견준다"""
+        if s.far is None:
+            raise ValueError("먼저 seat이나 tips로 닿을 물건을 알려 준다")
+        s._clear()
+        s._cup, what, use, rest = s.cup, tuple(np.atleast_1d(what)), [DIGITS.index(k) for k in points], s._curl(.35)
+        s._frame()
+        for f in set(range(5)) - set(use):
+            s._keep(f, s._walls(f))
+        far, s.bar = s._apart(what)
+        for f, p in zip(use, points.values()):
+            s.also[f], (T, n) = (what, far), _onto(far, p)
+            T, n = s.local(T), n @ s.B
+            s._aim(f, rest[f], T, n)
+            P, E = s.hand.chain(f, s.q[f][None], s.cup)
+            miss = np.linalg.norm(s._touch(f, s.hand.skin(f, P, E), E, T, n)[0, :3]) / 8
+            s.notes.pop(DIGITS[f], None)
+            if miss > 1:
+                s.notes[DIGITS[f]] = f"{s.ko} {KO[f]}: 고른 점에 {miss:.1f}cm 못 미친다. 그 손가락에 가까운 점을 고르거나 손의 자리를 바꾼다"
+        s.far, s.bar = s._apart(s.what)
         return s._rough()
 
     def _touch(s, f, c, E, T, n):
@@ -698,10 +744,11 @@ class Grip:
     def bend(s, curl=None, cup=None, **fingers):
         """관절 각도를 직접 준다(도). curl: 손 전체를 0(폄)~1(주먹)로 자연스럽게, 그 위에 손가락마다 index=(손마디, 둘째, 끝)이나 (벌림, 손마디, 둘째, 끝),
         thumb=(벌림, 앞으로 세움, 굽힘, 굽힘). 벌림은 엄지 쪽이 +"""
-        s._cup = cup
+        s._cup = s.cup if s.far and curl is None and cup is None else cup                            # 쥔 손에서 몇 손가락만 고치면 나머지는 그대로다
         if curl is not None:
             s.q, s._face = s._curl(curl), np.zeros(3)
             rest = s.q.copy()
+            s._anew()
             s._frame()
             s._loosen([0] if curl > .7 else [], rest)
             if curl > .7:                                                                   # 주먹의 엄지는 굽힌 검지와 중지의 가운데 마디 위에 얹힌다
@@ -710,9 +757,12 @@ class Grip:
             f = DIGITS.index(k)
             v = np.r_[s.q[f][0], v] if f and len(v) == 3 else np.asarray(v, float)
             s.q[f] = np.clip(v, *RANGE[f].T)
+            s.notes.pop(k, None)
             if np.abs(s.q[f] - v).max() > .5:
                 s.notes[k] = f"{s.ko} {KO[f]}: 관절 범위를 넘어 {tuple(int(x) for x in s.q[f])}도로 줄였다"
         s._frame()
+        for f in range(5) if s.far else ():                                                 # 닿을 것까지의 틈을 바뀐 각도로 다시 잰다
+            s._keep(f, s._walls(f))
         return s._rough()
 
     def _rough(s):
@@ -750,29 +800,29 @@ class Grip:
     # ── 잰다
     def check(s, sc=None):
         """손과 팔뚝이 물건, 다른 손, 다른 팔, 몸과 겹친 깊이와 푸는 길, 떠 있는 손가락, 범위를 넘은 관절을 말로 알리고 그 목록을 돌려준다.
-        인물이 있으면 아직 빚지 않은 팔과 몸은 뼈대의 굵기로 본다. sc: 장면을 주면 다른 사람까지 본다"""
+        팔이 못 미쳤으면 그 까닭과 푸는 길을 맨 앞에 두고, 거기서 따라 나온 어긋남은 한 줄로 묶는다. 인물이 있으면 아직 빚지 않은 팔과 몸은 뼈대의 굵기로 본다. sc: 장면을 주면 다른 사람까지 본다"""
         if not s.name:
             raise ValueError("살을 붙인(flesh) 다음에 잰다")
-        t, out, s.marks, others, mine = Clay(), list(s.notes.values()), [], {}, {id(r) for r in s._mine}
+        t, out, bad, s.marks, others, mine = Clay(), [s.notes[k] for k in sorted(s.notes, key=lambda k: k != "arm") if k != "wrist" or not s.short], [], [], {}, {id(r) for r in s._mine}
         top = lambda n: top(s.m.kin[n]) if n in s.m.kin else n
         for r in s.m.rows:
             if id(r) not in mine and np.isfinite(r[4:7]).all():
                 n = top(r[0])
                 others.setdefault(n if n != s.name else f"{s.name}(다른 데)", []).append(r)
-        t.segs, held = s.m.segs, {top(w) if top(w) != s.name else f"{s.name}(다른 데)" for w in s.what}
+        t.segs, to = s.m.segs, [s.also.get(f, (s.what,))[0] for f in range(5)]              # to: 손가락마다 닿을 것
+        held = {k: {top(w) if top(w) != s.name else f"{s.name}(다른 데)" for w in q} for k, q in zip(KO, to)}
         for n, rows in (*(("@" + k, v) for k, v in s._part.items()), *others.items()):
             t.rows += [[n, *r[1:]] for r in rows if r[1] < 4]                               # 이음매(JOIN)는 덩어리가 아니다
 
-        def tell(what, c, fix):
-            s.marks.append(c.at)
-            out.append(f"[{len(s.marks)}] {what}. {fix}")
+        tell = lambda *q: bad.append(q)                                                     # (무엇이, 겹친 데, 푸는 길)
         move = lambda c: "(" + ", ".join(f"{x:+.1f}" for x in c.away * max(c.deep, .1)) + ")cm"
+        bent = s.who.A.get(s.side + "_elbow", (0,))[0] if s.who else 90                     # 팔꿈치를 굽힌 각
         for n in others:
             for part, near in ((KO[f], s.near.get(f, 9)) for f in range(5)) if n == f"{s.name}(다른 데)" else ((k, s.near.get(KO.index(k), 9) if k in KO else 9) for k in s._part):
                 c = t.clash("@" + part, n)
                 if c.deep > s.press + .1:
-                    tell(f"{s.ko} {part}: {n}에 {c.deep:.1f}cm 박혔다", c, f"손을 {move(c)} 옮기거나 " + ("덜 굽힌다" if part in KO else "lift를 키운다" if part == "손바닥" else "팔꿈치(elbow)를 그쪽으로 옮긴다"))
-                elif n in held and c.deep < -.12 and near < .15:
+                    tell(f"{s.ko} {part}: {n}에 {c.deep:.1f}cm 박혔다", c, f"손을 {move(c)} 옮기거나 " + ("덜 굽힌다" if part in KO else "lift를 키운다" if part == "손바닥" else "팔꿈치(elbow)를 그쪽으로 옮긴다" if bent > 20 else "팔이 거의 다 펴져 팔꿈치로는 풀리지 않으니 " + NEARER.format(s.side)))
+                elif n in held.get(part, ()) and c.deep < -.12 and near < .15:
                     tell(f"{s.ko} {part}: {n}에서 {-c.deep:.1f}cm 떠 있다", c, "더 굽히거나 닿을 점을 옮긴다")
         for a, b in itertools.combinations(KO, 2):
             c = t.clash("@" + a, "@" + b)
@@ -783,10 +833,18 @@ class Grip:
                 for n, part, b in s._bodies(t, f):
                     c = t.clash("@" + part, n)
                     if c.deep > .8:
-                        tell(f"{s.ko[:-1]}{'팔뚝' if part == '뼈팔뚝' else '손'}이 {b}과 {c.deep:.1f}cm 겹쳤다", c, f"손을 {move(c)} 옮기거나 팔꿈치(elbow)를 그쪽으로 돌린다")
-        if s.what:
-            say = lambda on: ", ".join(KO[f] + ("" if on else f" {d:.1f}cm") for f, d in sorted(s.near.items()) if (d < .15) == on) or "없다"
-            print(f"[손] {s.ko}: {', '.join(s.what)}에 닿은 손가락은 {say(True)}. 뜬 손가락은 {say(False)}")
+                        tell(f"{s.ko[:-1]}{'팔뚝' if part == '뼈팔뚝' else '손'}이 {b}{'과' if (ord(b[-1]) - 0xac00) % 28 else '와'} {c.deep:.1f}cm 겹쳤다", c, f"손을 {move(c)} 옮기거나 팔꿈치(elbow)를 그쪽으로 돌린다")
+        due = lambda q: s.short and ("팔뚝" in q[0] or abs(q[1].deep) < 1.3 * s.short + .3)      # 팔이 못 미쳐 따라 나온 것은 한 줄로 묶는다
+        if late := [q for q in bad if due(q)]:
+            what, c, _ = max(late, key=lambda q: abs(q[1].deep))
+            bad = [(f"그래서 {len(late)}군데가 따라 어긋났다. 가장 큰 것은 {what}", c, "팔부터 풀고 다시 잰다")] + [q for q in bad if not due(q)]
+        for what, c, fix in bad:
+            s.marks.append(c.at)
+            out.append(f"[{len(s.marks)}] {what}. {fix}")
+        for w in dict.fromkeys([s.what, *to]) if s.what else ():
+            say = lambda lo, hi, cm=" {:.1f}cm": ", ".join(KO[f] + cm.format(abs(d)) for f, d in sorted(s.near.items()) if to[f] == w and lo <= d < hi)
+            deep = say(-99, -s.press - .1)
+            print(f"[손] {s.ko}: {', '.join(w)}에 닿은 손가락은 {say(-s.press - .1, .15, '') or '없다'}. 뜬 손가락은 {say(.15, 99) or '없다'}" + f". 박힌 손가락은 {deep}" * bool(deep))
         print(f"[손] {s.ko}: " + (f"고칠 것 {len(out)}가지" if out else "어긋남 없음"))
         for x in out:
             print(" -", x)
@@ -832,7 +890,7 @@ class Grip:
             im = lit[..., None] * np.where(skin[..., None], (225, 228, 232), (150, 185, 205)) + 255 * (~v.mask())[..., None]
             if s.far:
                 d = np.full(skin.shape, 9.)
-                d[skin] = s.far(v.p[skin])
+                d[skin] = np.min([q(v.p[skin]) for q in (s.far, *(a[1] for a in s.also.values()))], 0)
                 for on, c in ((np.abs(d) < s.press + .1, (.62, 1., .62)), (d < -s.press - .1, (.45, .45, 1.))):
                     im[on & skin] *= c
             im = np.uint8(np.clip(cv2.GaussianBlur(cv2.resize(np.float32(im), (2 * n, 2 * n), interpolation=cv2.INTER_CUBIC), (0, 0), 1.), 0, 255))
@@ -849,7 +907,7 @@ class Grip:
     # ── 칠할 때
     def lines(s, v):
         """보이는 손의 선들. 저마다 kind, finger(DIGITS의 이름), pts(캔버스 좌표), deep(점마다 0~1: 얼마나 깊은 선인가. 폭과 진하기에 곱해 긋는다).
-        kind: seam 손가락이 겹치고 맞닿은 선, touch 물건에 닿은 선, crease 편 마디의 등 주름, fold 바닥 쪽 마디의 접힌 금, palm 손금과 손목 주름, nail 손톱의 뿌리와 옆, tip 손톱의 끝"""
+        kind: seam 손가락이 겹치고 맞닿은 선, touch 물건에 닿은 선, crease 편 마디의 등 주름, fold 바닥 쪽 마디의 접힌 금, palm 손금과 손목 주름, nail 손톱의 뿌리와 옆, tip 손끝을 넘은 긴 손톱의 끝"""
         out, (P, E), g = [], s.bones, s.hand.g
         lab, nail, Z = np.zeros(v.id.shape, np.int32), np.zeros(v.id.shape, bool), v.cam.depth(v.p)
         lab[v.mask()] = 7                                                                   # 1~5 손가락, 6 손바닥과 팔, 7 그 밖
@@ -874,7 +932,8 @@ class Grip:
             for q in merge([m]):
                 q = q[(q > 0).all(1) & (q < m.shape[::-1]).all(1)]
                 e = unit(np.c_[at(gx, *q.T), at(gy, *q.T)])
-                yield q, q - e * 1.7, q + e * 1.4
+                if len(q):
+                    yield q, q - e * 1.7, q + e * 1.4
 
         pix = lambda q: tuple(np.clip(q.astype(int), 0, np.array(lab.shape[::-1]) - 1).T[::-1])
 
@@ -888,21 +947,26 @@ class Grip:
                 lo, jump, far = at(lab, *a.T), at(Z, *a.T) - at(Z, *b.T), v.p[pix(a)] - v.p[pix(b)]
                 torn = np.maximum(np.abs((far * v.n[pix(a)]).sum(1)), np.abs((far * v.n[pix(b)]).sum(1))) > .05 + 6 / v.cam.scale(s.O) ** 2                # 이어진 살에서 이름만 바뀌는 뿌리는 선이 아니다
                 body = np.where(lo == 6, torn & (jump > .35), (lo > 0) & (lo < 6) & (lo != f + 1) & (torn & (jump > .1) if f == 5 else (jump > .1) | (jump > -.1) & (f + 1 < lo)))
-                for kind, on in (("seam", body), ("touch", (lo == 7) & (np.abs(jump) < .6) & (f < 5))):
+                snug, by = np.zeros(len(q)), v.id[pix(a)] * (lo == 7) * (f < 5)             # 바로 밖에 보이는 것에 붙은 정도: 닿은 손가락의 바깥선은 거기서 반두께쯤 떠 있고, 옆에서 볼수록 더 붙는다
+                for i in np.unique(by[by > 0]):
+                    snug[by == i] = 1.6 - s.m.gap(v.names[i - 1])(v.p[pix(b)][by == i]) / s.hand.D[f, 3]
+                for kind, on in (("seam", body), ("touch", snug > .1)):
                     for i in runs(on):
-                        p, k = q[i], .5 + .5 * np.clip(cv2.blur(jump[i].astype(np.float32)[None], (9, 1))[0] / .8, 0, 1)
+                        k = cv2.blur((jump if kind == "seam" else snug)[i].astype(np.float32)[None], (9, 1))[0]
+                        p, k = q[i], .5 + .5 * np.clip(k / .8, 0, 1) if kind == "seam" else np.clip(k, 0, 1)
                         if f < 5 and np.linalg.norm(p[0] - v.cam.project(s.world(P[f][0]))) > np.linalg.norm(p[-1] - v.cam.project(s.world(P[f][0]))):
                             p, k, i = p[::-1], k[::-1], i[::-1]                             # 뿌리에서 손끝으로
                         if f and f < 5:                                                     # 손마디 사이의 골에서 물갈퀴까지는 서서히 드러난다
                             w = s.local(v.p[pix(b[i])])
                             k = k * np.clip(((w - P[f][0]) @ E[f][0, 1] / s.hand.L[f, 0] - .05) / .4, .05, 1)
                         put(kind, f, p, k, .1)
-            if f < 5 and s.tag(f) in v.names:                                               # 손톱의 테
-                for q, a, b in rims(nail & (lab == f + 1)):
-                    skin = (at(lab, *a.T) == f + 1) & ~at(nail, *a.T)
-                    y = (s.local(v.p[pix(b)]) - P[f][2]) @ E[f][2, 1]
-                    end = y > s.hand.L[f, 2] + s.hand.D[f, 6] - .25 * g
-                    for kind, on in (("nail", skin & ~end), ("tip", end)):
+            if f < 5 and s.tag(f) in v.names:                                               # 손톱의 테: 뿌리와 양옆. 끝은 손끝을 넘은 긴 손톱에서만
+                me = nail & (lab == f + 1)
+                for q, a, b in rims(me):
+                    w = s.local(v.p[me]) @ E[f][2, :2].T
+                    to = unit(np.linalg.lstsq(np.c_[w, 0 * w[:, 0] + 1], np.argwhere(me)[:, ::-1], rcond=None)[0][1])               # 화면에서 손톱이 뻗는 쪽
+                    skin, end = (at(lab, *a.T) == f + 1) & ~at(nail, *a.T), unit(a - b) @ to > .35
+                    for kind, on in (("nail", skin & ~end), ("tip", end & (s.hand.nail[0] > .05))):
                         for i in runs(on, 4):
                             put(kind, f, q[i], .8 if kind == "nail" else .5)
         # 마디를 감아 도는 주름: 펴면 등에 생기고, 굽히면 등은 펴지고 바닥이 접힌다

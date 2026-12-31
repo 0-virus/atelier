@@ -1,4 +1,4 @@
-"""손 점검: 뼈대의 길이와 좌우, 준 치수, 물건에 닿고 박힌 정도, 손끝이 고른 점에 오는지, 사람마다 다른지, 팔과 이어지는지, 겹침을 잡아내는지, 칠할 때 쓸 선이 제자리에 있는지 본다.
+"""손 점검: 뼈대의 길이와 좌우, 준 치수, 물건에 닿고 박힌 정도, 손끝이 고른 점에 오는지, 사람마다 다른지, 팔과 이어지는지, 겹침을 잡아내는지, 먼저 있는 것을 비키는지, 칠할 때 쓸 선이 제자리에 있는지 본다.
 python -m grasptest"""
 import contextlib, io, sys, time
 from hand import *
@@ -14,10 +14,13 @@ def check(name, cond, detail=""):
     ok &= bool(cond)
 
 
-def quiet(f, *a, **o):
-    """출력은 삼키고 결과만"""
-    with contextlib.redirect_stdout(io.StringIO()):
-        return f(*a, **o)
+def told(f, *a, **o):
+    """결과와, 출력한 말"""
+    with contextlib.redirect_stdout(io.StringIO()) as t:
+        return f(*a, **o), t.getvalue()
+
+
+quiet = lambda *a, **o: told(*a, **o)[0]
 
 
 def says(f):
@@ -97,7 +100,7 @@ def run():
         h, how = who(), (m, "it", p, to, 0., (0, .5 if kind in "공판" else .85))
         g = h.on(sd).seat(*how).wrap(spread=3)
         if kind == "판":
-            again = h.on(sd).seat(*how).wrap(spread=3)
+            again, desk = h.on(sd).seat(*how).wrap(spread=3), (m, p, to, up)
             same = all(np.array_equal(getattr(g, k), getattr(again, k)) for k in ("q", "O", "B"))
         g.flesh("a", m)
         out = quiet(g.check)
@@ -132,6 +135,11 @@ def run():
     far = h.on("r", f).place((-60, 60, 90), (0, 0, 1), (0, 1, 0))
     twist = h.on("r", f).place((-14, 100, 34), (0, -.2, -1), (0, 1, 0))
     check("못 미치는 자리와 꺾을 수 없는 손목을 알린다", any("못 미친다" in x for x in far.notes.values()) and any("범위를 넘어" in x for x in twist.notes.values()))
+    m = Clay().ell("big", (8, 104, 58), 17)
+    g = h.on("l", f).seat(m, "big", (22, 98, 68), (-.3, -.2, .9)).bend(.3).flesh("a", m)
+    out, say = told(g.check, sc)
+    check("팔이 다 펴져 못 미치면 그 까닭부터 말하고, 따라 나온 겹침은 묶고, 박힌 손가락을 닿았다고 하지 않는다",
+          "못 미친다" in out[0] and "다 펴져" in out[0] and "clav" in out[0] and len(out) < 4 and "박힌 손가락은 엄지" in say, f"{len(out)}줄")
     m = Clay()
     for sd, x in (("l", -9), ("r", 9)):                                             # 두 손목이 서로 건너편에, 같은 높이에
         g = h.on(sd, f).place((x, 112, 34), (np.sign(x), 0, .2), (0, 0, 1)).bend(.3).flesh("a", m)
@@ -169,6 +177,33 @@ def run():
     p = quiet(g.peek, None, "work/hand.png", 240)
     im = cv2.imdecode(np.fromfile(p, np.uint8), cv2.IMREAD_COLOR)
     check("손만 크게 본 그림", im.shape == (240, 360, 3) and np.ptp(im[:, :240]) > 100, str(im.shape))
+
+    # 7. 쥔 다음에 손대기, 먼저 있는 것 비키기, 닿은 선과 손톱
+    g = grips[0]
+    say = told(g.bend(index=g.q[1] - (0, 40, 40, 15)).flesh("a").check)[1]
+    check("쥔 뒤에 하나만 펴도 나머지가 닿은 것을 안다", "닿은 손가락은 엄지, 중지, 약지, 새끼. 뜬 손가락은 검지" in say, say.split("\n")[0][-46:])
+    g = grips[1]
+    q, (t, n) = g.q.copy(), grasp._onto(g.far, g.world(g.bones[0][0][3]))              # 막대에 단추를 달고, 쥔 채 엄지로 누른다
+    g.m.ell("button", t, .6)
+    say = told(g.touch("button", {"thumb": t + n * .6}).flesh("a").check)[1]
+    check("쥔 채 엄지만 다른 것에 대고, 그것과 견준다", np.array_equal(q[1:], g.q[1:]) and "button에 닿은 손가락은 엄지." in say and "it에 닿은 손가락은 검지, 중지, 약지, 새끼." in say and not g.notes, f"틈 {g.near[0]:.2f}cm")
+    check("그 손가락이 못 미치는 점이면 알린다", any("못 미친다" in x for x in g.touch("button", {"thumb": t - n * .6}).notes.values()))
+    (m, p, to, up), k = desk, .8
+    side = np.cross(to, up)
+    c = p + side * 6 + to * 7 + up * k
+    m.ell("bead", c, k)
+    g = who(length=17., breadth=7.6).on("l").tips(m, "bead", dict(thumb=c - to * k, index=c + to * k), along=side * .5 + to - up * .1).flesh("b", m)
+    deep = {n: m.clash("b", n).deep for n in ("it", "a", "bead")}
+    check("상과 그 위에 먼저 놓인 손을 비켜서 집는다", max(deep.values()) < .25 and deep["bead"] > 0, " ".join(f"{n} {d:+.2f}cm" for n, d in deep.items()))
+    g, seen = grips[2], []
+    for low in (0, 2.5):                                                            # 상을 짚은 손을 바로 위에서. 닿아 있을 때와, 상만 내려 손이 떠 있을 때
+        m = Clay()
+        m.rows = [[*r[:4], *(np.array(r[4:7]) - up * low), *r[7:]] for r in desk[0].pick("it")]
+        seen.append(g.flesh("a", m).lines(m.look(Camera(300, 300, g.world((0, 10, 60)), g.world((0, 10, 0)), 90, up=to))))
+    on, off = ({l.finger for l in L if l.kind == "touch"} for L in seen)
+    check("닿은 선은 닿은 손가락에만 있다", len(on) == 5 and not off, f"닿은 손 {len(on)}개, 뜬 손 {len(off)}개")
+    ring = [np.hypot(*(l.pts[0] - l.pts[-1])) / np.hypot(*np.diff(l.pts, axis=0).T).sum() for l in seen[0] if l.kind == "nail"]
+    check("손톱 선은 뿌리와 양옆만 두른다", len(ring) == 5 and min(ring) > .25 and not any(l.kind == "tip" for l in seen[0]), "양 끝의 사이 ÷ 길이 " + " ".join(f"{x:.2f}" for x in ring))
     return ok
 
 
